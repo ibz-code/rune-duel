@@ -2,7 +2,7 @@
 // The camera picture and the hand tracking stay on this device; in a duel only small
 // messages (spell name, confidence, health) go to the other player.
 import { RuneModel, Tracker, CLASSES } from "./runes.js";
-import { FX, castFx } from "./fx.js";
+import { FX } from "./fx.js";
 import { sound } from "./sound.js";
 
 const MP_VERSION = "0.10.14";
@@ -91,6 +91,13 @@ const now = () => (paused ? pausedAt : performance.now() / 1000 - clockOffset);
 const power = (conf) => (conf >= 0.9 ? 1.3 : conf >= 0.75 ? 1.15 : 1);
 
 // ---------------------------------------------------------------- where things are on screen
+// the same places as points in the 3D world
+const HOOKS = { flash: (col, amount) => fx.flashScreen(col, amount), shake: (v) => { fx.shake = Math.max(fx.shake, v); } };
+const staff = () => ({ x: hero.x + Math.sin(hero.yaw) * 0.5, y: 1.9, z: hero.z + Math.cos(hero.yaw) * 0.5 });
+const chest = (e) => ({ x: e.actor.group.position.x, y: e.actor.height * 0.55 + (e.actor.info.fly || 0), z: e.actor.group.position.z });
+// with nothing to aim at, a spell lands where the wizard is facing
+const ahead = () => ({ x: hero.x + Math.sin(hero.yaw) * 11, y: 1.6, z: hero.z + Math.cos(hero.yaw) * 11 });
+
 function heroPoint() {
   return world ? world.project(hero.x + 0.4, 2.0, hero.z - 0.3) : [W / 2, H * 0.8, 60];
 }
@@ -280,8 +287,7 @@ function hurtMonster(e, dmg, spell) {
   score += e.max;
   sound.play("kill");
   e.actor.act("death");
-  const p = pointOf(e);
-  fx.burst(p[0], p[1], "#ffd682", 40, 300 * fxScale(p), 0.8, 6);
+  world.burst(chest(e), 0xffd682, 60, 7, 0.9, 0.5);
   setTimeout(() => {
     e.actor.remove();
     enemies = enemies.filter((x) => x !== e);
@@ -290,8 +296,7 @@ function hurtMonster(e, dmg, spell) {
 
 function landOnMonsters(target, spell, p) {
   const dmg = Math.round(spell.dmg * p);
-  const at = target ? target.actor.group.position : { x: hero.x, z: hero.z - 13 };
-  if (world) world.flash(at.x, 1.6, at.z, spell.col, spell.area ? 130 : 70);
+  const at = target ? target.actor.group.position : ahead();
   for (const e of alive()) {
     const d = Math.hypot(e.actor.group.position.x - at.x, e.actor.group.position.z - at.z);
     if (e === target || (spell.area && d <= spell.area)) hurtMonster(e, dmg, spell);
@@ -300,30 +305,25 @@ function landOnMonsters(target, spell, p) {
 }
 
 function castMine(spell, conf, ult) {
-  const p = power(conf), size = [W, H], from = heroPoint();
+  const p = power(conf);
   if (world && world.hero) world.hero.act("attack");
   sound.play(spell.id);
   if (world && (ult || spell.id === "storm")) world.mood(ult ? 1 : 0.6, ult ? 2.2 : 1.2);
   if (spell.kind === "attack") {
     const target = mode === "duel" ? rival : nearest();
-    const tp = target ? target.actor.group.position : { x: hero.x, z: hero.z - 13 };
-    hero.want = Math.atan2(tp.x - hero.x, tp.z - hero.z);
+    let to = target ? chest(target) : ahead();
+    if (!target) to = world.firstHit(staff(), to) || to;
+    hero.want = hero.yaw = Math.atan2(to.x - hero.x, to.z - hero.z);
     hero.faceUntil = now() + 1.2;
-    const to = target ? pointOf(target) : aimPoint();
-    castFx(fx, spell.id, from, to, spell.col, () => {
+    world.castSpell(spell.id, staff(), to, spell.col, () => {
       if (!live) return;
-      if (mode === "duel") {
-        if (world) world.flash(rival.actor.group.position.x, 1.6, rival.actor.group.position.z, spell.col, 70);
-        rival.actor.act("hit");
-      } else {
-        landOnMonsters(target, spell, p);
-      }
-    }, size, fxScale(to));
+      if (mode === "duel") rival.actor.act("hit");
+      else landOnMonsters(target, spell, p);
+    }, HOOKS);
   } else {
     if (spell.kind === "heal") me.hp = Math.min(me.max, me.hp + Math.round(spell.amount * p));
     if (spell.kind === "shield") me.shield = Math.min(MAX_SHIELD, me.shield + Math.round(spell.amount * p));
-    castFx(fx, spell.id, from, from, spell.col, null, size);
-    if (world) world.flash(hero.x, 1.5, hero.z, spell.col, 40);
+    world.castSpell(spell.id, { x: hero.x, y: 1.2, z: hero.z }, { x: hero.x, y: 1.2, z: hero.z }, spell.col, null, HOOKS);
   }
   send({ type: "cast", spell: spell.id, conf: Math.round(conf * 100) / 100, ult });
   sendHp();
@@ -331,24 +331,23 @@ function castMine(spell, conf, ult) {
 
 // a spell from the other player in a duel
 function castRival(spell, conf, ult) {
-  const p = power(conf), size = [W, H], from = pointOf(rival);
+  const p = power(conf), from = chest(rival);
   rival.actor.act("attack");
   sound.play(spell.id);
   if (world && (ult || spell.id === "storm")) world.mood(ult ? 1 : 0.6, ult ? 2.2 : 1.2);
   if (spell.kind === "attack") {
-    castFx(fx, spell.id, from, heroPoint(), spell.col, () => {
+    world.castSpell(spell.id, from, { x: hero.x, y: 1.2, z: hero.z }, spell.col, () => {
       if (!live) return;
-      if (world) world.flash(hero.x, 1.5, hero.z, spell.col, 60);
       hurtWizard(me, spell, p);
       sound.play("hurt");
       fx.hurt = 0.6;
       fx.shake = Math.max(fx.shake, 0.4);
-      if (world) world.hero.act("hit");
+      world.hero.act("hit");
       sendHp();
       if (me.hp <= 0) finish(false);
-    }, size);
+    }, HOOKS);
   } else {
-    castFx(fx, spell.id, from, from, spell.col, null, size, fxScale(from));
+    world.castSpell(spell.id, from, from, spell.col, null, HOOKS);
   }
 }
 
@@ -552,6 +551,7 @@ function begin(keepRival = false) {
   nextCastAt = ultReadyAt = 0;
   prevRune = { rune: null, t: -99 };
   Object.assign(hero, { x: START.x, z: START.z, yaw: Math.PI, want: Math.PI, faceUntil: 0 });
+  if (world) world.rebuildVillage();
   keys.clear();
   if (world && world.hero) {
     world.hero.dead = false;
@@ -721,7 +721,6 @@ function moveHero(t, dt) {
     a.setBase(run ? "run" : "walk");
   } else {
     a.setBase("idle");
-    if (t > hero.faceUntil) hero.want = Math.PI;
   }
   let turn = hero.want - hero.yaw;
   turn = Math.atan2(Math.sin(turn), Math.cos(turn));
@@ -948,7 +947,7 @@ function debugRun() {
   setInterval(report, 200);
   const code = (params.get("code") || "TEST1").toUpperCase();
   if (DEBUG === "story") { startStory(); keys.add("a"); keys.add("w"); setTimeout(() => keys.clear(), 1500); }
-  if (DEBUG === "free") startFree();
+  if (DEBUG === "free") { startFree(); Object.assign(hero, { x: -3, z: -3, yaw: -Math.PI / 2, want: -Math.PI / 2 }); }
   if (DEBUG === "pause") { startStory(); setTimeout(openPause, 5000); }
   if (DEBUG === "book") { startStory(); setTimeout(openBook, 5000); }
   if (DEBUG === "host") hostDuel(code);

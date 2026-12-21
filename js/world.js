@@ -143,6 +143,7 @@ export class World {
     this.village();
     this.trees();
     this.meadow();
+    this.effects();
     this.resize();
     window.addEventListener("resize", () => this.resize());
   }
@@ -306,6 +307,8 @@ export class World {
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.instanceColor.needsUpdate = true;
     this.scene.add(mesh);
+    this.brickMesh = mesh;
+    this.bricks = bricks.map(([x, y, z, col]) => ({ x, y, z, col, alive: true }));
   }
 
   free(x, z, margin = 0) {
@@ -413,6 +416,340 @@ export class World {
     this.scene.add(flowers);
   }
 
+  // ---------------------------------------------------------------- 3D effects
+  effects() {
+    const N = this.small ? 2500 : 6000;
+    this.pN = N;
+    this.pNext = 0;
+    this.p = { pos: new Float32Array(N * 3), vel: new Float32Array(N * 3), col: new Float32Array(N * 3), size: new Float32Array(N), alpha: new Float32Array(N),
+      life: new Float32Array(N), max: new Float32Array(N), base: new Float32Array(N), grav: new Float32Array(N) };
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(this.p.pos, 3));
+    geo.setAttribute("pcolor", new THREE.BufferAttribute(this.p.col, 3));
+    geo.setAttribute("psize", new THREE.BufferAttribute(this.p.size, 1));
+    geo.setAttribute("palpha", new THREE.BufferAttribute(this.p.alpha, 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { scale: { value: 400 } },
+      vertexShader: `attribute vec3 pcolor; attribute float psize; attribute float palpha; uniform float scale; varying vec3 vc; varying float va;
+        void main() { vc = pcolor; va = palpha; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = psize * scale / max(0.1, -mv.z); gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `varying vec3 vc; varying float va;
+        void main() { float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(1.0, 0.0, d); gl_FragColor = vec4(vc + vec3(a * a * 0.6), a * a * va); }`,
+    });
+    this.points = new THREE.Points(geo, mat);
+    this.points.frustumCulled = false;
+    this.scene.add(this.points);
+    this.pMat = mat;
+
+    this.shots = [];
+    this.timers = [];
+    this.lightPool = [];
+    for (let i = 0; i < 4; i++) {
+      const light = new THREE.PointLight(0xffffff, 0, 30, 1.6);
+      this.scene.add(light);
+      this.lightPool.push({ light, life: 0, max: 1, strength: 0 });
+    }
+    this.rings = [];
+    const ringGeo = new THREE.RingGeometry(0.86, 1, 56);
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      m.rotation.x = -Math.PI / 2;
+      m.visible = false;
+      this.scene.add(m);
+      this.rings.push({ m, life: 0, max: 1, r: 1 });
+    }
+    this.scorches = [];
+    const disc = new THREE.CircleGeometry(1, 24);
+    for (let i = 0; i < 14; i++) {
+      const m = new THREE.Mesh(disc, new THREE.MeshBasicMaterial({ color: 0x1a120c, transparent: true, opacity: 0, depthWrite: false }));
+      m.rotation.x = -Math.PI / 2;
+      m.visible = false;
+      this.scene.add(m);
+      this.scorches.push({ m, life: 0 });
+    }
+    this.scorchNext = this.ringNext = 0;
+
+    // loose bricks
+    this.dN = this.small ? 220 : 520;
+    this.debris = [];
+    this.debrisMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(V, V, V), new THREE.MeshLambertMaterial(), this.dN);
+    this.debrisMesh.castShadow = true;
+    this.debrisMesh.frustumCulled = false;
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < this.dN; i++) {
+      this.debrisMesh.setMatrixAt(i, zero);
+      this.debrisMesh.setColorAt(i, new THREE.Color(0xffffff));
+      this.debris.push({ life: 0 });
+    }
+    this.scene.add(this.debrisMesh);
+    this.dNext = 0;
+  }
+
+  later(delay, fn) {
+    this.timers.push({ at: this.time.value + delay, fn });
+  }
+
+  spark(x, y, z, vx, vy, vz, life, size, col, grav = 0) {
+    const i = this.pNext, p = this.p;
+    this.pNext = (i + 1) % this.pN;
+    p.pos[i * 3] = x; p.pos[i * 3 + 1] = y; p.pos[i * 3 + 2] = z;
+    p.vel[i * 3] = vx; p.vel[i * 3 + 1] = vy; p.vel[i * 3 + 2] = vz;
+    p.col[i * 3] = col.r; p.col[i * 3 + 1] = col.g; p.col[i * 3 + 2] = col.b;
+    p.life[i] = p.max[i] = life;
+    p.base[i] = size;
+    p.grav[i] = grav;
+  }
+
+  burst(at, hex, n = 60, speed = 8, life = 0.8, size = 0.5, grav = 0) {
+    const col = new THREE.Color(hex);
+    for (let i = 0; i < n; i++) {
+      const a = rnd(0, Math.PI * 2), b = Math.acos(rnd(-0.3, 1)), v = rnd(speed * 0.2, speed);
+      this.spark(at.x, at.y, at.z, Math.sin(b) * Math.cos(a) * v, Math.cos(b) * v, Math.sin(b) * Math.sin(a) * v, rnd(life * 0.5, life), rnd(size * 0.5, size), col, grav);
+    }
+  }
+
+  ring(at, hex, radius = 5, life = 0.6) {
+    const r = this.rings[this.ringNext++ % this.rings.length];
+    r.m.position.set(at.x, 0.12, at.z);
+    r.m.material.color.set(hex);
+    r.m.visible = true;
+    r.life = r.max = life;
+    r.r = radius;
+  }
+
+  scorch(at, radius = 2) {
+    if (Math.abs(at.y) > 3) return;
+    const s = this.scorches[this.scorchNext++ % this.scorches.length];
+    s.m.position.set(at.x, 0.04 + Math.random() * 0.02, at.z);
+    s.m.scale.set(radius, radius, 1);
+    s.m.visible = true;
+    s.life = 9;
+  }
+
+  flash(x, y, z, hex, strength = 60) {
+    let best = this.lightPool[0];
+    for (const l of this.lightPool) if (l.life < best.life) best = l;
+    best.light.color.set(hex);
+    best.light.position.set(x, y, z);
+    best.life = best.max = 0.5;
+    best.strength = strength;
+  }
+
+  bolt(from, to, hex) {
+    const col = new THREE.Color(hex), white = new THREE.Color(0xffffff), n = 46;
+    let ox = 0, oz = 0;
+    for (let i = 0; i <= n; i++) {
+      const k = i / n;
+      if (i % 5 === 0) { ox = rnd(-1.6, 1.6) * (1 - k); oz = rnd(-1.6, 1.6) * (1 - k); }
+      const x = from.x + (to.x - from.x) * k + ox * Math.sin(k * 9), y = from.y + (to.y - from.y) * k, z = from.z + (to.z - from.z) * k + oz;
+      this.spark(x, y, z, 0, 0, 0, rnd(0.18, 0.34), 1.5, col);
+      this.spark(x, y, z, 0, 0, 0, rnd(0.14, 0.26), 0.6, white);
+    }
+  }
+
+  shot(from, to, hex, opts = {}, onLand = null) {
+    this.shots.push({ from: { ...from }, to: { ...to }, col: new THREE.Color(hex), t: 0, dur: opts.dur || 0.45, arc: opts.arc ?? 0.8, size: opts.size || 0.9, delay: opts.delay || 0, onLand });
+  }
+
+  // knock bricks out of the houses around a point; they fall as loose bricks
+  blast(at, radius) {
+    let near = false;
+    for (const [cx, cz, hx, hz] of this.footprints) if (Math.abs(at.x - cx) < hx + radius && Math.abs(at.z - cz) < hz + radius) near = true;
+    if (!near) return 0;
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0), r2 = radius * radius;
+    let n = 0;
+    this.bricks.forEach((b, i) => {
+      if (!b.alive) return;
+      const dx = b.x - at.x, dy = b.y - at.y, dz = b.z - at.z, flat = dx * dx + dz * dz;
+      if (flat + dy * dy > r2 && !(flat < r2 * 0.45 && dy > 0)) return;
+      b.alive = false;
+      this.brickMesh.setMatrixAt(i, zero);
+      if (n++ % 2 === 0 || n < 30) {
+        const d = this.debris[this.dNext], len = Math.sqrt(flat) || 1, push = rnd(2, 7);
+        Object.assign(d, { i: this.dNext, x: b.x, y: b.y, z: b.z, vx: (dx / len) * push + rnd(-1.5, 1.5), vy: rnd(2, 8), vz: (dz / len) * push + rnd(-1.5, 1.5), rx: rnd(0, 6), ry: rnd(0, 6), spin: rnd(-8, 8), life: rnd(3, 5) });
+        this.debrisMesh.setColorAt(this.dNext, b.col);
+        this.dNext = (this.dNext + 1) % this.dN;
+      }
+    });
+    if (n) {
+      this.brickMesh.instanceMatrix.needsUpdate = true;
+      this.debrisMesh.instanceColor.needsUpdate = true;
+      this.burst({ x: at.x, y: Math.max(1, at.y), z: at.z }, 0xcfc4b0, 40, 6, 1.1, 0.9, -3);
+    }
+    return n;
+  }
+
+  // where a straight shot from a to b first meets a standing brick, or null
+  firstHit(a, b) {
+    const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z), steps = Math.ceil(len / 0.3);
+    for (let i = 1; i <= steps; i++) {
+      const k = i / steps, x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k;
+      if (!this.footprints.some(([cx, cz, hx, hz]) => Math.abs(x - cx) < hx && Math.abs(z - cz) < hz)) continue;
+      for (const q of this.bricks) if (q.alive && Math.abs(q.x - x) < 0.3 && Math.abs(q.y - y) < 0.3 && Math.abs(q.z - z) < 0.3) return { x, y, z };
+    }
+    return null;
+  }
+
+  rebuildVillage() {
+    const m = new THREE.Matrix4();
+    this.bricks.forEach((b, i) => {
+      if (b.alive) return;
+      b.alive = true;
+      this.brickMesh.setMatrixAt(i, m.makeTranslation(b.x, b.y, b.z));
+    });
+    this.brickMesh.instanceMatrix.needsUpdate = true;
+    for (const d of this.debris) d.life = 0;
+    for (const s of this.scorches) { s.life = 0; s.m.visible = false; }
+  }
+
+  // one spell, from a point to a point, in the 3D scene. hooks: { flash(col, amount), shake(amount) }
+  castSpell(id, from, to, hex, onLand, hooks = {}) {
+    const flash = hooks.flash || (() => {}), shake = hooks.shake || (() => {});
+    const ground = { x: to.x, y: 0, z: to.z };
+    const done = () => { if (onLand) onLand(); };
+    switch (id) {
+      case "fireball":
+        this.shot(from, to, hex, { size: 1.1 }, () => {
+          this.burst(to, hex, 110, 11, 0.9, 0.8); this.burst(to, 0xffd27a, 50, 6, 0.7, 0.5); this.ring(ground, hex, 5); this.scorch(ground, 2.2);
+          this.flash(to.x, to.y + 0.5, to.z, hex, 90); this.blast(to, 2.4); shake(0.35); done();
+        });
+        break;
+      case "water":
+        for (let i = 0; i < 3; i++) this.shot(from, { x: to.x + (i - 1) * 0.5, y: to.y, z: to.z }, hex, { size: 0.8, delay: i * 0.07, arc: 0.4 + i * 0.4 }, i === 2 ? () => {
+          this.burst(to, hex, 120, 9, 1.0, 0.6, -14); this.ring(ground, 0xbfe2ff, 6.5, 0.7); this.flash(to.x, to.y, to.z, hex, 60); this.blast(to, 1.8); done();
+        } : null);
+        break;
+      case "frost":
+        this.shot(from, to, hex, { size: 0.6, dur: 0.24, arc: 0 }, () => {
+          this.burst(to, hex, 70, 8, 0.8, 0.4); this.burst(to, 0xffffff, 30, 4, 0.6, 0.3); this.ring(ground, hex, 3.5, 0.45); this.flash(to.x, to.y, to.z, hex, 50); this.blast(to, 1.3); done();
+        });
+        break;
+      case "storm":
+        for (let i = 0; i < 3; i++) this.later(i * 0.09, () => {
+          const hit = { x: to.x + rnd(-2.5, 2.5), y: 0.2, z: to.z + rnd(-2.5, 2.5) };
+          this.bolt({ x: hit.x + rnd(-4, 4), y: 32, z: hit.z + rnd(-4, 4) }, hit, hex);
+          this.burst(hit, hex, 30, 7, 0.5, 0.5); this.scorch(hit, 1.2); this.blast({ x: hit.x, y: 2, z: hit.z }, 2.0);
+          this.flash(hit.x, 3, hit.z, hex, 120);
+        });
+        flash("#b9a8ff", 0.25);
+        this.later(0.2, () => { shake(0.3); done(); });
+        break;
+      case "heal":
+        for (let i = 0; i < 70; i++) this.spark(from.x + rnd(-1.2, 1.2), rnd(0, 0.6), from.z + rnd(-1.2, 1.2), 0, rnd(1.5, 4.5), 0, rnd(0.6, 1.4), rnd(0.2, 0.45), new THREE.Color(hex));
+        this.ring({ x: from.x, y: 0, z: from.z }, hex, 3, 0.9);
+        this.flash(from.x, 1.5, from.z, hex, 40);
+        done();
+        break;
+      case "shield":
+        this.ring({ x: from.x, y: 0, z: from.z }, hex, 3.4, 0.8);
+        for (let i = 0; i < 70; i++) { const a = rnd(0, Math.PI * 2), b = rnd(0, Math.PI); this.spark(from.x + Math.sin(b) * Math.cos(a) * 1.5, 1.2 + Math.cos(b) * 1.5, from.z + Math.sin(b) * Math.sin(a) * 1.5, 0, 0.3, 0, rnd(0.5, 1.1), 0.35, new THREE.Color(hex)); }
+        this.flash(from.x, 1.5, from.z, hex, 40);
+        done();
+        break;
+      case "meteor":
+        for (let i = 0; i < 8; i++) {
+          const hit = i === 0 ? { ...to } : { x: to.x + rnd(-9, 9), y: rnd(0.3, 3.5), z: to.z + rnd(-8, 8) };
+          this.shot({ x: hit.x + rnd(-14, 14), y: 44, z: hit.z + rnd(-6, 10) }, hit, hex, { size: 2.2, dur: 0.6, delay: i * 0.12, arc: 0 }, () => {
+            this.burst(hit, hex, 100, 13, 1.0, 1.0); this.burst(hit, 0x2a2a2a, 30, 5, 1.6, 1.4, 2); this.ring({ x: hit.x, y: 0, z: hit.z }, 0xffb35c, 6); this.scorch({ x: hit.x, y: 0, z: hit.z }, 3);
+            this.flash(hit.x, 2, hit.z, hex, 160); this.blast(hit, 3.0); shake(0.6);
+          });
+        }
+        flash("#ff7a30", 0.3);
+        this.later(0.75, () => { flash("#ffd9a8", 0.45); done(); });
+        break;
+      case "zero":
+        flash("#d8f4ff", 0.5);
+        for (let i = 0; i < 4; i++) this.later(i * 0.11, () => this.ring(ground, hex, 34 - i * 5, 1.0));
+        this.later(0.3, () => {
+          this.burst(to, hex, 200, 16, 1.3, 0.7); this.burst(to, 0xffffff, 90, 9, 1.0, 0.4);
+          for (let i = 0; i < 120; i++) this.spark(to.x + rnd(-14, 14), rnd(3, 9), to.z + rnd(-14, 14), 0, rnd(-2.5, -0.8), 0, rnd(1, 2.2), 0.3, new THREE.Color(0xffffff));
+          this.flash(to.x, 3, to.z, hex, 200); done();
+        });
+        break;
+      case "thunder":
+        for (let i = 0; i < 10; i++) this.later(i * 0.08, () => {
+          const hit = i < 2 ? { x: to.x, y: 0.2, z: to.z } : { x: to.x + rnd(-13, 13), y: 0.2, z: to.z + rnd(-10, 10) };
+          this.bolt({ x: hit.x + rnd(-5, 5), y: 36, z: hit.z + rnd(-5, 5) }, hit, hex);
+          this.burst(hit, hex, 36, 8, 0.6, 0.6); this.scorch(hit, 1.6); this.blast({ x: hit.x, y: 2.5, z: hit.z }, 2.4);
+          this.flash(hit.x, 3, hit.z, hex, 170); flash("#cdbfff", 0.22); shake(0.5);
+        });
+        this.later(0.65, () => { this.ring(ground, 0xffffff, 9, 0.7); done(); });
+        break;
+      default:
+        done();
+    }
+  }
+
+  updateEffects(dt) {
+    const t = this.time.value;
+    if (dt > 0) {
+      const due = this.timers.filter((x) => x.at <= t);
+      this.timers = this.timers.filter((x) => x.at > t);
+      for (const x of due) x.fn();
+    }
+    for (const s of this.shots) {
+      if (s.delay > 0) { s.delay -= dt; continue; }
+      s.t += dt / s.dur;
+      const k = Math.min(1, s.t), e = k * k * (3 - 2 * k);
+      const x = s.from.x + (s.to.x - s.from.x) * e, y = s.from.y + (s.to.y - s.from.y) * e + Math.sin(k * Math.PI) * s.arc, z = s.from.z + (s.to.z - s.from.z) * e;
+      if (dt > 0) {
+        this.spark(x, y, z, 0, 0, 0, 0.07, s.size * 2.6, s.col);
+        this.spark(x, y, z, 0, 0, 0, 0.06, s.size * 1.2, new THREE.Color(0xffffff));
+        for (let i = 0; i < 4; i++) this.spark(x + rnd(-0.15, 0.15), y + rnd(-0.15, 0.15), z + rnd(-0.15, 0.15), rnd(-0.8, 0.8), rnd(-0.8, 0.8), rnd(-0.8, 0.8), rnd(0.2, 0.5), s.size * rnd(0.4, 0.9), s.col);
+      }
+      if (s.t >= 1 && s.onLand) { s.onLand(); s.onLand = null; }
+    }
+    this.shots = this.shots.filter((s) => s.t < 1);
+
+    const p = this.p;
+    for (let i = 0; i < this.pN; i++) {
+      if (p.life[i] <= 0) { p.size[i] = 0; continue; }
+      p.life[i] -= dt;
+      const k = Math.max(0, p.life[i] / p.max[i]), drag = 1 - 1.4 * dt;
+      p.vel[i * 3 + 1] += p.grav[i] * dt;
+      p.vel[i * 3] *= drag; p.vel[i * 3 + 1] *= drag; p.vel[i * 3 + 2] *= drag;
+      p.pos[i * 3] += p.vel[i * 3] * dt; p.pos[i * 3 + 1] += p.vel[i * 3 + 1] * dt; p.pos[i * 3 + 2] += p.vel[i * 3 + 2] * dt;
+      p.size[i] = p.base[i] * (0.35 + 0.65 * k);
+      p.alpha[i] = k;
+    }
+    const g = this.points.geometry;
+    g.attributes.position.needsUpdate = g.attributes.pcolor.needsUpdate = g.attributes.psize.needsUpdate = g.attributes.palpha.needsUpdate = true;
+    this.pMat.uniforms.scale.value = window.innerHeight * 0.55 * this.renderer.getPixelRatio();
+
+    for (const l of this.lightPool) {
+      l.life = Math.max(0, l.life - dt);
+      l.light.intensity = l.strength * (l.life / l.max);
+    }
+    for (const r of this.rings) {
+      if (r.life <= 0) continue;
+      r.life -= dt;
+      const k = 1 - Math.max(0, r.life / r.max), s = 0.3 + r.r * (1 - (1 - k) * (1 - k));
+      r.m.scale.set(s, s, 1);
+      r.m.material.opacity = (1 - k) * 0.9;
+      if (r.life <= 0) r.m.visible = false;
+    }
+    for (const s of this.scorches) {
+      if (s.life <= 0) continue;
+      s.life -= dt;
+      s.m.material.opacity = Math.min(0.55, s.life * 0.2);
+      if (s.life <= 0) s.m.visible = false;
+    }
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3();
+    let moved = false;
+    for (const d of this.debris) {
+      if (d.life <= 0) continue;
+      moved = true;
+      d.life -= dt;
+      d.vy -= 20 * dt;
+      d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+      if (d.y < V / 2) { d.y = V / 2; d.vy = Math.abs(d.vy) * 0.32; d.vx *= 0.6; d.vz *= 0.6; d.spin *= 0.5; if (d.vy < 0.6) d.vy = 0; }
+      d.rx += d.spin * dt; d.ry += d.spin * 0.7 * dt;
+      const s = d.life <= 0 ? 0 : Math.min(1, d.life * 2);
+      this.debrisMesh.setMatrixAt(d.i, m.compose(new THREE.Vector3(d.x, d.y, d.z), q.setFromEuler(e.set(d.rx, d.ry, 0)), one.set(s, s, s)));
+    }
+    if (moved) this.debrisMesh.instanceMatrix.needsUpdate = true;
+  }
+
   async load(base, onProgress) {
     const loader = new GLTFLoader(), names = Object.keys(MODELS);
     let done = 0;
@@ -443,14 +780,6 @@ export class World {
     return [(v.x + 1) / 2 * w, (1 - v.y) / 2 * h, ppm, v.z < 1];
   }
 
-  // a short burst of coloured light where a spell lands
-  flash(x, y, z, hex, strength = 60) {
-    const light = new THREE.PointLight(hex, strength, 26, 1.6);
-    light.position.set(x, y, z);
-    this.scene.add(light);
-    this.flashes.push({ light, life: 0.45, max: 0.45, strength });
-  }
-
   // darken the sky for a while (storm and the ultimates)
   mood(amount, seconds) {
     this.moodWant = amount;
@@ -461,12 +790,7 @@ export class World {
     this.time.value += dt;
     const t = this.time.value;
     for (const a of this.actors) a.update(dt);
-    for (const f of this.flashes) {
-      f.life -= dt;
-      f.light.intensity = f.strength * Math.max(0, f.life / f.max);
-      if (f.life <= 0) this.scene.remove(f.light);
-    }
-    this.flashes = this.flashes.filter((f) => f.life > 0);
+    this.updateEffects(dt);
     if (t > this.moodUntil) this.moodWant = 0;
     this.moodNow += (this.moodWant - this.moodNow) * Math.min(1, dt * 4);
     const k = 1 - this.moodNow * 0.72;
