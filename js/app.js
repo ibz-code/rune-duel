@@ -1,5 +1,6 @@
-// Rune Duel in the browser. The camera picture and the hand tracking stay on this device;
-// in a duel only small messages (spell name, confidence, health) go to the other player.
+// Rune Duel in the browser: the 3D village, three ways to play, and the rune pipeline.
+// The camera picture and the hand tracking stay on this device; in a duel only small
+// messages (spell name, confidence, health) go to the other player.
 import { RuneModel, Tracker, CLASSES } from "./runes.js";
 import { FX, castFx } from "./fx.js";
 
@@ -11,26 +12,41 @@ const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 const THRESHOLD = 0.5;       // below this the spell fizzles
 const COOLDOWN = 0.8;        // seconds between casts
-const SLOW_COOLDOWN = 2.0;   // ... while slowed by frost
+const SLOW_COOLDOWN = 2.0;   // ... while slowed by frost in a duel
 const ULT_WINDOW = 10;       // same rune twice within this many seconds
 const ULT_RECHARGE = 12;
 const MAX_SHIELD = 60;
+const HERO_Z = 4;
 
+// dmg: against monsters. duel: against another wizard (100 health).
 const SPELLS = {
-  triangle: { id: "fireball", name: "Fireball", note: "30 damage", kind: "attack", dmg: 30, col: "#ff7a30" },
-  square: { id: "water", name: "Water Blast", note: "breaks shields", kind: "attack", dmg: 22, breaker: true, col: "#4aa3ff" },
-  line: { id: "frost", name: "Frost Shard", note: "slows the foe", kind: "attack", dmg: 15, slow: 2.5, col: "#bfeaff" },
-  zigzag: { id: "storm", name: "Storm", note: "ignores shields", kind: "attack", dmg: 18, pierce: true, col: "#a08cff" },
-  star: { id: "heal", name: "Heal", note: "+25 health", kind: "heal", amount: 25, col: "#ffe066" },
-  circle: { id: "shield", name: "Shield", note: "absorbs 40", kind: "shield", amount: 40, col: "#dcdcf2" },
+  triangle: { id: "fireball", name: "Fireball", kind: "attack", dmg: 30, duel: 30, splash: 3, col: "#ff7a30" },
+  square: { id: "water", name: "Water Blast", kind: "attack", dmg: 22, duel: 22, push: 5, breaker: true, col: "#4aa3ff" },
+  line: { id: "frost", name: "Frost Shard", kind: "attack", dmg: 15, duel: 15, slow: 2.5, col: "#bfeaff" },
+  zigzag: { id: "storm", name: "Storm", kind: "attack", dmg: 18, duel: 18, area: 7, pierce: true, col: "#a08cff" },
+  star: { id: "heal", name: "Heal", kind: "heal", amount: 25, col: "#ffe066" },
+  circle: { id: "shield", name: "Shield", kind: "shield", amount: 40, col: "#dcdcf2" },
 };
 const ULTS = {
-  triangle: { id: "meteor", name: "Meteor", kind: "attack", dmg: 55, col: "#ff5a22" },
-  line: { id: "zero", name: "Absolute Zero", kind: "attack", dmg: 40, slow: 6, col: "#c4efff" },
-  zigzag: { id: "thunder", name: "Thunder God", kind: "attack", dmg: 45, pierce: true, col: "#b9a8ff" },
+  triangle: { id: "meteor", name: "Meteor", kind: "attack", dmg: 120, duel: 55, area: 9, col: "#ff5a22" },
+  line: { id: "zero", name: "Absolute Zero", kind: "attack", dmg: 90, duel: 40, area: 99, slow: 6, col: "#c4efff" },
+  zigzag: { id: "thunder", name: "Thunder God", kind: "attack", dmg: 100, duel: 45, area: 99, pierce: true, col: "#b9a8ff" },
 };
 const BY_ID = {};
 for (const s of [...Object.values(SPELLS), ...Object.values(ULTS)]) BY_ID[s.id] = s;
+
+const MONSTERS = {
+  slime: { name: "Slime", hp: 40, speed: 2.2, dmg: 6, reach: 1.7 },
+  ghost: { name: "Ghost", hp: 25, speed: 3.2, dmg: 4, reach: 1.9 },
+  yeti: { name: "Yeti", hp: 150, speed: 1.4, dmg: 14, reach: 2.4 },
+  demon: { name: "Demon Lord", hp: 520, speed: 1.0, dmg: 22, reach: 3.6, boss: true },
+};
+const WAVES = [
+  { text: "5 slimes", list: ["slime", "slime", "slime", "slime", "slime"] },
+  { text: "Slimes and ghosts", list: ["slime", "ghost", "slime", "ghost", "slime", "ghost"] },
+  { text: "A yeti leads them", list: ["ghost", "slime", "yeti", "slime", "ghost", "slime"] },
+  { text: "The Demon Lord", list: ["slime", "demon", "ghost", "slime"] },
+];
 
 const ICONS = {
   triangle: "M16 4 L28 26 L4 26 Z",
@@ -47,26 +63,45 @@ const fx = new FX(), tracker = new Tracker(), model = new RuneModel();
 const params = new URLSearchParams(location.search);
 const DEBUG = params.get("debug");
 
+let world = null;
 let W = 0, H = 0, dpr = 1;
 let modelReady = false, cameraOn = false, handLandmarker = null, lastVideoTime = -1;
-let mode = "home";               // home | solo | duel
+let mode = "home";               // home | story | free | duel
 let live = false;                // a round is being played
-let me = newWizard(), foe = newWizard();
+let me = newWizard(), rival = null;
+let enemies = [], queue = [], wave = 0, score = 0, nextWaveAt = 0;
 let nextCastAt = 0, ultReadyAt = 0, prevRune = { rune: null, t: -99 };
-let stats = { read: 0, fizzled: 0, won: 0 };
+let stats = { read: 0, fizzled: 0 };
 let peer = null, conn = null, roomCode = "", hpSent = "";
-let golemAt = 0, respawnAt = 0;
 let pointer = null;              // points of the stroke being drawn with mouse or touch
 let lastTrail = { pts: [], col: "#fff", until: 0 };
-let toastTimer = 0;
+let toastTimer = 0, bannerTimer = 0;
 
 function newWizard(hp = 100) {
-  return { hp, max: hp, shield: 0, slowUntil: 0, flash: 0 };
+  return { hp, max: hp, shield: 0, slowUntil: 0 };
 }
 const now = () => performance.now() / 1000;
-const foePos = () => [W / 2, Math.max(150, H * 0.27)];
-const mePos = () => [W / 2, H - 70];
 const power = (conf) => (conf >= 0.9 ? 1.3 : conf >= 0.75 ? 1.15 : 1);
+
+// ---------------------------------------------------------------- where things are on screen
+function heroPoint() {
+  return world ? world.project(0.5, 2.0, HERO_Z - 0.4) : [W / 2, H * 0.8, 60];
+}
+function pointOf(e) {
+  if (!world) return [W / 2, H * 0.3, 40];
+  const a = e.actor;
+  return world.project(a.group.position.x, a.height * 0.55 + (a.info.fly || 0), a.group.position.z);
+}
+function aimPoint() {
+  return world ? world.project(0, 1.2, -9) : [W / 2, H * 0.35, 40];
+}
+const fxScale = (p) => Math.max(0.3, Math.min(1, p[2] / 75));
+const alive = () => enemies.filter((e) => e.hp > 0);
+function nearest() {
+  let best = null;
+  for (const e of alive()) if (!best || e.actor.group.position.z > best.actor.group.position.z) best = e;
+  return best;
+}
 
 // ---------------------------------------------------------------- layout
 function resize() {
@@ -79,9 +114,9 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
-$("legend").innerHTML = CLASSES.map((r) => {
+$("legend").innerHTML = CLASSES.map((r, i) => {
   const s = SPELLS[r];
-  return `<div class="rune"><svg viewBox="0 0 32 32" fill="none" stroke="${s.col}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[r]}"/></svg><div><strong style="color:${s.col}">${s.name}</strong><small>${s.note}</small></div></div>`;
+  return `<div class="slot"><b>${i + 1}</b><svg viewBox="0 0 32 32" fill="none" stroke="${s.col}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[r]}"/></svg><strong>${s.name}</strong><small>${r}</small></div>`;
 }).join("");
 $("probs").innerHTML = CLASSES.map((r) => `<div class="prob" data-r="${r}"><span>${r}</span><i><b style="width:0"></b></i></div>`).join("");
 
@@ -108,18 +143,38 @@ function toast(text, col = "#fff", small = "", life = 1.5) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), life * 1000);
 }
+function banner(title, sub = "", life = 2.4) {
+  $("banner-title").textContent = title;
+  $("banner-sub").textContent = sub;
+  $("banner").classList.add("show");
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => $("banner").classList.remove("show"), life * 1000);
+}
 
 function drawBars() {
   const set = (who, w) => {
     $(who + "-hp").style.transform = `scaleX(${Math.max(0, w.hp) / w.max})`;
     $(who + "-shield").style.width = `${Math.min(100, (w.shield / w.max) * 100)}%`;
-    $(who + "-num").textContent = `${Math.ceil(Math.max(0, w.hp))}${w.shield > 0 ? "  +" + Math.ceil(w.shield) : ""}`;
+    $(who + "-num").textContent = `${Math.ceil(Math.max(0, w.hp))} / ${w.max}${w.shield > 0 ? "  +" + Math.ceil(w.shield) : ""}`;
   };
   set("me", me);
-  set("foe", foe);
   const t = now();
-  $("me-note").textContent = t < me.slowUntil ? "Slowed" : t < ultReadyAt ? "Ultimate recharging" : "Ultimate ready: same rune twice";
-  $("foe-note").textContent = t < foe.slowUntil ? "Slowed" : "";
+  $("me-note").textContent = t < me.slowUntil ? "Slowed" : mode === "free" ? "" : t < ultReadyAt ? "Ultimate recharging" : "Ultimate ready";
+  const boss = mode === "duel" ? rival : alive().find((e) => e.boss);
+  show("foe", !!boss);
+  if (boss) {
+    $("foe-name").textContent = boss.name;
+    $("foe-note").textContent = t < boss.slowUntil ? "Slowed" : "";
+    set("foe", boss);
+  }
+  show("wave", mode !== "duel");
+  if (mode === "story") {
+    $("wave-title").textContent = `Wave ${Math.min(wave, WAVES.length)} / ${WAVES.length}`;
+    $("wave-sub").textContent = score;
+  } else if (mode === "free") {
+    $("wave-title").textContent = "Free Cast";
+    $("wave-sub").textContent = `${stats.read - stats.fizzled} / ${stats.read}`;
+  }
 }
 
 // ---------------------------------------------------------------- the network
@@ -153,16 +208,16 @@ async function onStroke(stroke, screen) {
     stats.fizzled++;
     prevRune = { rune: null, t: -99 };
     lastTrail = { pts: screen, col: "#888", until: t + 0.5 };
-    toast("Fizzle", "#b9b4c9", "The network was not sure. Draw it again.");
+    toast("Fizzle", "#d0cbe0", "The network was not sure. Draw it again.");
     return;
   }
-  if (t < nextCastAt) {
+  if (mode !== "free" && t < nextCastAt) {
     lastTrail = { pts: screen, col: "#888", until: t + 0.4 };
-    toast("Too soon", "#b9b4c9", "", 0.7);
+    toast("Too soon", "#d0cbe0", "", 0.7);
     return;
   }
   let spell = SPELLS[r.rune], ult = false;
-  if (ULTS[r.rune] && prevRune.rune === r.rune && t - prevRune.t <= ULT_WINDOW && t >= ultReadyAt) {
+  if (ULTS[r.rune] && prevRune.rune === r.rune && t - prevRune.t <= ULT_WINDOW && (mode === "free" || t >= ultReadyAt)) {
     spell = ULTS[r.rune];
     ult = true;
     prevRune = { rune: null, t: -99 };
@@ -173,13 +228,13 @@ async function onStroke(stroke, screen) {
   nextCastAt = t + (t < me.slowUntil ? SLOW_COOLDOWN : COOLDOWN);
   lastTrail = { pts: screen, col: spell.col, until: t + 0.7 };
   const p = power(r.conf), pct = Math.round(r.conf * 100);
-  toast(ult ? `Ultimate: ${spell.name}` : spell.name, spell.col, `${p >= 1.3 ? "Perfect" : p > 1 ? "Good" : "OK"} ${pct}%, power x${p}`);
+  toast(ult ? `Ultimate: ${spell.name}!` : spell.name, spell.col, `${p >= 1.3 ? "Perfect" : p > 1 ? "Good" : "OK"} ${pct}%  ·  power x${p}`);
   castMine(spell, r.conf, ult);
 }
 
 // ---------------------------------------------------------------- rules
-function applyDamage(target, spell, p) {
-  let dmg = Math.round(spell.dmg * p);
+function hurtWizard(target, spell, p) {
+  let dmg = Math.round(spell.duel * p);
   if (target.shield > 0 && !spell.pierce) {
     const eaten = Math.min(target.shield, spell.breaker ? dmg * 2 : dmg);
     target.shield -= eaten;
@@ -187,87 +242,165 @@ function applyDamage(target, spell, p) {
   }
   target.hp = Math.max(0, target.hp - Math.max(0, dmg));
   if (spell.slow) target.slowUntil = now() + spell.slow;
-  target.flash = 1;
 }
 
-function applySelf(w, spell, p) {
-  if (spell.kind === "heal") w.hp = Math.min(w.max, w.hp + Math.round(spell.amount * p));
-  if (spell.kind === "shield") w.shield = Math.min(MAX_SHIELD, w.shield + Math.round(spell.amount * p));
+function hurtMe(dmg) {
+  const eaten = Math.min(me.shield, dmg);
+  me.shield -= eaten;
+  me.hp = Math.max(0, me.hp - (dmg - eaten));
+  fx.hurt = 0.6;
+  fx.shake = Math.max(fx.shake, 0.4);
+  if (world && world.hero) world.hero.act("hit");
+  if (me.hp <= 0) finish(false);
+}
+
+function hurtMonster(e, dmg, spell) {
+  if (e.hp <= 0) return;
+  e.hp = Math.max(0, e.hp - dmg);
+  if (spell.slow) e.slowUntil = now() + spell.slow;
+  if (spell.push && !e.boss) e.actor.group.position.z -= spell.push;
+  if (e.hp > 0) {
+    e.actor.act("hit");
+    return;
+  }
+  score += e.max;
+  e.actor.act("death");
+  const p = pointOf(e);
+  fx.burst(p[0], p[1], "#ffd682", 40, 300 * fxScale(p), 0.8, 6);
+  setTimeout(() => {
+    e.actor.remove();
+    enemies = enemies.filter((x) => x !== e);
+  }, 1500);
+}
+
+function landOnMonsters(target, spell, p) {
+  const dmg = Math.round(spell.dmg * p);
+  const at = target ? target.actor.group.position : { x: 0, z: -9 };
+  if (world) world.flash(at.x, 1.6, at.z, spell.col, spell.area ? 130 : 70);
+  for (const e of alive()) {
+    const d = Math.hypot(e.actor.group.position.x - at.x, e.actor.group.position.z - at.z);
+    if (e === target || (spell.area && d <= spell.area)) hurtMonster(e, dmg, spell);
+    else if (spell.splash && d <= spell.splash) hurtMonster(e, Math.round(dmg * 0.5), spell);
+  }
 }
 
 function castMine(spell, conf, ult) {
-  const p = power(conf), size = [W, H];
+  const p = power(conf), size = [W, H], from = heroPoint();
+  if (world && world.hero) world.hero.act("attack");
+  if (world && (ult || spell.id === "storm")) world.mood(ult ? 1 : 0.6, ult ? 2.2 : 1.2);
   if (spell.kind === "attack") {
-    castFx(fx, spell.id, mePos(), foePos(), spell.col, () => {
-      if (mode === "solo" && live) {
-        applyDamage(foe, spell, p);
-        if (foe.hp <= 0) golemDown();
+    const target = mode === "duel" ? rival : nearest();
+    const to = target ? pointOf(target) : aimPoint();
+    castFx(fx, spell.id, from, to, spell.col, () => {
+      if (!live) return;
+      if (mode === "duel") {
+        if (world) world.flash(0, 1.6, rival.actor.group.position.z, spell.col, 70);
+        rival.actor.act("hit");
       } else {
-        foe.flash = 1;
+        landOnMonsters(target, spell, p);
       }
-    }, size);
+    }, size, fxScale(to));
   } else {
-    applySelf(me, spell, p);
-    castFx(fx, spell.id, mePos(), mePos(), spell.col, null, size);
+    if (spell.kind === "heal") me.hp = Math.min(me.max, me.hp + Math.round(spell.amount * p));
+    if (spell.kind === "shield") me.shield = Math.min(MAX_SHIELD, me.shield + Math.round(spell.amount * p));
+    castFx(fx, spell.id, from, from, spell.col, null, size);
+    if (world) world.flash(0, 1.5, HERO_Z, spell.col, 40);
   }
   send({ type: "cast", spell: spell.id, conf: Math.round(conf * 100) / 100, ult });
   sendHp();
 }
 
-// a spell coming at me: from the golem, or from the other player
-function castTheirs(spell, conf) {
-  const p = power(conf), size = [W, H];
+// a spell from the other player in a duel
+function castRival(spell, conf, ult) {
+  const p = power(conf), size = [W, H], from = pointOf(rival);
+  rival.actor.act("attack");
+  if (world && (ult || spell.id === "storm")) world.mood(ult ? 1 : 0.6, ult ? 2.2 : 1.2);
   if (spell.kind === "attack") {
-    castFx(fx, spell.id, foePos(), mePos(), spell.col, () => {
+    castFx(fx, spell.id, from, heroPoint(), spell.col, () => {
       if (!live) return;
-      applyDamage(me, spell, p);
+      if (world) world.flash(0, 1.5, HERO_Z, spell.col, 60);
+      hurtWizard(me, spell, p);
       fx.hurt = 0.6;
       fx.shake = Math.max(fx.shake, 0.4);
+      if (world) world.hero.act("hit");
       sendHp();
       if (me.hp <= 0) finish(false);
     }, size);
   } else {
-    if (mode === "solo") applySelf(foe, spell, p);
-    castFx(fx, spell.id, foePos(), foePos(), spell.col, null, size);
+    castFx(fx, spell.id, from, from, spell.col, null, size, fxScale(from));
   }
 }
 
-// ---------------------------------------------------------------- practice
-function startSolo() {
-  mode = "solo";
+// ---------------------------------------------------------------- adventure
+function clearMonsters() {
+  for (const e of enemies) e.actor.remove();
+  enemies = [];
+  queue = [];
+  if (rival) { rival.actor.remove(); rival = null; }
+}
+
+function startStory() {
+  mode = "story";
   me = newWizard();
-  foe = newWizard(120);
-  stats = { read: 0, fizzled: 0, won: 0 };
-  $("foe-name").textContent = "Training Golem";
-  golemAt = now() + 6;
-  respawnAt = 0;
+  stats = { read: 0, fizzled: 0 };
+  score = 0;
+  wave = 0;
+  nextWaveAt = now() + 0.8;
   begin();
 }
 
-function golemDown() {
-  stats.won++;
-  fx.burst(...foePos(), "#ffd682", 120, 520, 1.1, 8);
-  toast("Golem defeated", "#ffd682", `${stats.won} down. A tougher one is coming.`, 2);
-  respawnAt = now() + 2.2;
+function startWave() {
+  const w = WAVES[wave++];
+  banner(`Wave ${wave}`, w.text);
+  const t = now();
+  queue = w.list.map((kind, i) => ({ kind, at: t + 1.2 + i * (kind === "demon" ? 2.6 : 1.9) }));
 }
 
-function soloTick(t) {
-  if (respawnAt) {
-    if (t >= respawnAt) {
-      respawnAt = 0;
-      foe = newWizard(120 + stats.won * 30);
-      me.hp = Math.min(me.max, me.hp + 20);
-      golemAt = t + 4;
+function spawnMonster(kind) {
+  const info = MONSTERS[kind], x = (Math.random() - 0.5) * 3.2;
+  const actor = world.spawn(kind, x, -46 - Math.random() * 4, 0);
+  actor.setBase("walk");
+  enemies.push({ kind, name: info.name, boss: !!info.boss, actor, hp: info.hp, max: info.hp, shield: 0, slowUntil: 0, attackAt: 0, info });
+  if (info.boss) banner("The Demon Lord", "Ultimates hit hardest", 2.6);
+}
+
+function storyTick(t, dt) {
+  if (nextWaveAt && t >= nextWaveAt) {
+    nextWaveAt = 0;
+    startWave();
+  }
+  while (queue.length && t >= queue[0].at) spawnMonster(queue.shift().kind);
+  for (const e of alive()) {
+    const pos = e.actor.group.position, stop = HERO_Z - e.info.reach;
+    if (pos.z < stop) {
+      pos.z = Math.min(stop, pos.z + e.info.speed * (t < e.slowUntil ? 0.35 : 1) * dt);
+      pos.x += (0 - pos.x) * dt * 0.12;
+      e.actor.setBase("walk");
+    } else {
+      e.actor.setBase("idle");
+      if (t >= e.attackAt) {
+        e.attackAt = t + (t < e.slowUntil ? 3.2 : 1.8);
+        e.actor.act("attack");
+        setTimeout(() => { if (live && e.hp > 0) hurtMe(e.info.dmg); }, 380);
+      }
     }
-    return;
   }
-  if (t >= golemAt) {
-    const slowed = t < foe.slowUntil;
-    golemAt = t + (slowed ? 7 : Math.max(2.6, 4.6 - stats.won * 0.3));
-    const pick = Math.random();
-    const spell = pick < 0.16 && foe.shield <= 0 ? SPELLS.circle : pick < 0.5 ? SPELLS.triangle : pick < 0.75 ? SPELLS.square : SPELLS.line;
-    castTheirs({ ...spell, dmg: Math.round((spell.dmg || 0) * 0.5), slow: 0 }, 0.6);
+  if (!nextWaveAt && !queue.length && !alive().length) {
+    if (wave >= WAVES.length) finish(true);
+    else {
+      me.hp = Math.min(me.max, me.hp + 15);
+      nextWaveAt = t + 2.6;
+      toast("Wave cleared", "#ffd682", "+15 health", 1.8);
+    }
   }
+}
+
+function startFree() {
+  mode = "free";
+  me = newWizard();
+  stats = { read: 0, fizzled: 0 };
+  begin();
+  banner("Free Cast", "No enemies, no cooldowns");
 }
 
 // ---------------------------------------------------------------- duel over WebRTC
@@ -286,7 +419,7 @@ function closeNet() {
 function netProblem(err) {
   const kind = err && err.type;
   const text = kind === "peer-unavailable" ? "No room with that code. Check it and try again."
-    : kind === "unavailable-id" ? "That room code is taken. Create the duel again."
+    : kind === "unavailable-id" ? "That room code is taken. Create the room again."
     : kind === "browser-incompatible" ? "This browser cannot make a direct connection."
     : "Could not reach the other player. Check your internet connection.";
   closeNet();
@@ -337,6 +470,7 @@ function send(msg) {
   if (mode === "duel" && conn && conn.open) conn.send(msg);
 }
 function sendHp() {
+  if (mode !== "duel") return;
   const key = `${Math.round(me.hp)}|${Math.round(me.shield)}|${me.slowUntil > now() ? 1 : 0}`;
   if (key === hpSent) return;
   hpSent = key;
@@ -345,29 +479,31 @@ function sendHp() {
 
 function startDuel() {
   mode = "duel";
+  clearMonsters();
   me = newWizard();
-  foe = newWizard();
-  stats = { read: 0, fizzled: 0, won: 0 };
+  stats = { read: 0, fizzled: 0 };
   hpSent = "";
-  $("foe-name").textContent = "Rival Wizard";
-  begin();
-  toast("Duel!", "#ffd682", "First wizard to zero loses.", 1.8);
+  const actor = world.spawn("wizard", 0, -7, 0);
+  actor.tint("#c58cff");
+  rival = { name: "Rival Wizard", actor, hp: 100, max: 100, shield: 0, slowUntil: 0 };
+  begin(true);
+  banner("Duel", "First wizard to zero loses");
 }
 
 // everything from the other player is checked before it is used
 function onMessage(m) {
-  if (!m || typeof m !== "object" || mode !== "duel") return;
+  if (!m || typeof m !== "object" || mode !== "duel" || !rival) return;
   if (m.type === "cast" && live) {
     const spell = typeof m.spell === "string" && Object.prototype.hasOwnProperty.call(BY_ID, m.spell) ? BY_ID[m.spell] : null;
     const conf = Number(m.conf);
     if (!spell || !(conf >= THRESHOLD && conf <= 1)) return;
-    castTheirs(spell, conf);
+    castRival(spell, conf, m.ult === true);
   } else if (m.type === "hp") {
     const hp = Number(m.hp), shield = Number(m.shield), slow = Number(m.slow);
     if (!(hp >= 0 && hp <= 100)) return;
-    foe.hp = hp;
-    foe.shield = shield >= 0 && shield <= MAX_SHIELD ? shield : 0;
-    foe.slowUntil = slow > 0 && slow <= 10 ? now() + slow : 0;
+    rival.hp = hp;
+    rival.shield = shield >= 0 && shield <= MAX_SHIELD ? shield : 0;
+    rival.slowUntil = slow > 0 && slow <= 10 ? now() + slow : 0;
     if (hp <= 0 && live) finish(true);
   } else if (m.type === "rematch" && !live) {
     show("result", false);
@@ -376,10 +512,16 @@ function onMessage(m) {
 }
 
 // ---------------------------------------------------------------- rounds
-function begin() {
+function begin(keepRival = false) {
+  if (!keepRival) clearMonsters();
   live = true;
   nextCastAt = ultReadyAt = 0;
   prevRune = { rune: null, t: -99 };
+  if (world && world.hero) {
+    world.hero.dead = false;
+    world.hero.busy = 0;
+    world.hero.play(world.hero.info.idle, true);
+  }
   show("home", false);
   show("lobby", false);
   show("result", false);
@@ -391,25 +533,34 @@ function begin() {
 function finish(won, why = "") {
   if (!live) return;
   live = false;
-  const right = stats.read - stats.fizzled;
-  const line = `Runes read: ${right} of ${stats.read}.`;
-  $("result-title").textContent = mode === "solo" ? "You fell" : won ? "Victory" : "Defeat";
-  $("result-text").textContent = mode === "solo" ? `Golems defeated: ${stats.won}. ${line}` : `${why ? why + " " : ""}${line}`;
-  $("again").textContent = mode === "solo" ? "Try again" : "Rematch";
+  const line = `Runes read: ${stats.read - stats.fizzled} of ${stats.read}.`;
+  if (mode === "story") {
+    $("result-title").textContent = won ? "Victory" : "You fell";
+    $("result-text").textContent = `${won ? "The village is safe." : `You reached wave ${wave} of ${WAVES.length}.`} Score ${score}. ${line}`;
+  } else {
+    $("result-title").textContent = won ? "Victory" : "Defeat";
+    $("result-text").textContent = `${why ? why + " " : ""}${line}`;
+  }
+  if (world) {
+    if (!won) world.hero.act("death");
+    else if (rival) rival.actor.act("death");
+  }
+  $("again").textContent = mode === "duel" ? "Rematch" : "Play again";
   $("again").disabled = mode === "duel" && !(conn && conn.open);
   fx.flashScreen(won ? "#ffe9b0" : "#ff5050", 0.5);
-  setTimeout(() => show("result", true), 900);
+  setTimeout(() => show("result", true), 1300);
 }
 
 function toMenu() {
   live = false;
   mode = "home";
   closeNet();
+  clearMonsters();
   show("hud", false);
   show("lobby", false);
   show("result", false);
   show("home", true);
-  homeStatus(modelReady ? "Ready." : "Loading the neural network...");
+  homeStatus(modelReady ? "Ready." : "Loading...");
   if (params.has("join")) history.replaceState(null, "", location.pathname);
 }
 
@@ -419,15 +570,16 @@ async function startCamera() {
     inputStatus("Camera on. Pinch to draw.", "on");
     return;
   }
-  inputStatus("Mouse mode: hold and draw. Starting the camera...", "");
+  inputStatus("Mouse mode: hold and draw", "");
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    inputStatus("No camera here. Hold the mouse button and draw.", "bad");
+    inputStatus("No camera. Hold the mouse and draw.", "bad");
     return;
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }, audio: false });
     video.srcObject = stream;
     await video.play();
+    $("camera-box").classList.add("on");
     if (!handLandmarker) {
       inputStatus("Loading hand tracking...", "");
       const vision = await import(`${MP_BASE}/vision_bundle.mjs`);
@@ -441,16 +593,12 @@ async function startCamera() {
     cameraOn = true;
     inputStatus("Camera on. Pinch to draw.", "on");
   } catch (e) {
-    inputStatus("Camera not available. Hold the mouse button and draw.", "bad");
+    inputStatus("No camera. Hold the mouse and draw.", "bad");
   }
 }
 
-function coverMap() {
-  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
-  const s = Math.max(W / vw, H / vh);
-  return { s, dw: vw * s, dh: vh * s, ox: (W - vw * s) / 2, oy: (H - vh * s) / 2, aspect: vw / vh };
-}
-const toScreen = (p, m) => [m.ox + p[0] * m.dw, m.oy + p[1] * m.dh];
+// a point of the mirrored camera picture -> the same place on the whole screen
+const toScreen = (p) => [p[0] * W, p[1] * H];
 
 function trackHands(t) {
   if (!cameraOn || !handLandmarker || video.readyState < 2 || video.currentTime === lastVideoTime) return;
@@ -463,10 +611,10 @@ function trackHands(t) {
   }
   const sides = res.handedness || res.handednesses || [];
   const hands = (res.landmarks || []).map((lm, i) => ({ name: `${(sides[i] && sides[i][0] && sides[i][0].categoryName) || "hand"}${i}`, lm }));
-  const m = coverMap();
+  const aspect = (video.videoWidth || 640) / (video.videoHeight || 480);
   const drawn = tracker.drawing ? tracker.points.slice() : null;
-  const stroke = tracker.update(hands, t, m.aspect);
-  if (stroke && drawn) onStroke(stroke, drawn.map((p) => toScreen(p, m)));
+  const stroke = tracker.update(hands, t, aspect);
+  if (stroke && drawn) onStroke(stroke, drawn.map(toScreen));
 }
 
 // ---------------------------------------------------------------- mouse and touch
@@ -510,74 +658,32 @@ function glowPath(pts, col, width, alpha = 1) {
   g.restore();
 }
 
-function drawFoe(t) {
-  const [x, y] = foePos(), gone = mode === "solo" && respawnAt;
-  if (gone) return;
-  const r = Math.min(74, H * 0.1), col = mode === "solo" ? "#7fe0b0" : "#cd8cff";
-  const bob = Math.sin(t * 1.6) * 6;
-  g.save();
-  g.translate(x, y + bob);
-  const aura = g.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 2.1);
-  aura.addColorStop(0, foe.flash > 0 ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.28)");
-  aura.addColorStop(0.35, col + "66");
-  aura.addColorStop(1, "rgba(0,0,0,0)");
-  g.fillStyle = aura;
-  g.beginPath();
-  g.arc(0, 0, r * 2.1, 0, Math.PI * 2);
-  g.fill();
-  g.strokeStyle = col;
-  g.lineWidth = 3;
-  for (const [k, speed, n] of [[1.25, 0.5, 12], [0.95, -0.8, 6]]) {
-    g.save();
-    g.rotate(t * speed);
-    g.globalAlpha = 0.85;
-    g.beginPath();
-    g.arc(0, 0, r * k, 0, Math.PI * 2);
-    g.stroke();
-    for (let i = 0; i < n; i++) {
-      g.rotate((Math.PI * 2) / n);
-      g.beginPath();
-      g.moveTo(r * k - 7, 0);
-      g.lineTo(r * k + 7, 0);
-      g.stroke();
-    }
-    g.restore();
-  }
-  // hooded figure
-  g.fillStyle = "#150d29";
-  g.strokeStyle = "#ffd682";
-  g.lineWidth = 2.5;
-  g.beginPath();
-  g.moveTo(0, -r * 0.82);
-  g.quadraticCurveTo(r * 0.62, -r * 0.3, r * 0.56, r * 0.62);
-  g.lineTo(-r * 0.56, r * 0.62);
-  g.quadraticCurveTo(-r * 0.62, -r * 0.3, 0, -r * 0.82);
-  g.fill();
-  g.stroke();
-  g.fillStyle = t < foe.slowUntil ? "#bfeaff" : col;
-  g.shadowColor = g.fillStyle;
-  g.shadowBlur = 14;
-  for (const sx of [-1, 1]) {
-    g.beginPath();
-    g.ellipse(sx * r * 0.19, -r * 0.08, r * 0.09, r * 0.05, 0, 0, Math.PI * 2);
-    g.fill();
-  }
-  g.restore();
-  if (foe.shield > 0) shieldArc(x, y + bob, r * 1.55, t);
-}
-
-function shieldArc(x, y, r, t) {
+function shieldRing(p, radius, t) {
   g.save();
   g.globalCompositeOperation = "lighter";
   g.strokeStyle = "#dcdcf2";
-  g.lineWidth = 5;
-  g.globalAlpha = 0.5 + 0.2 * Math.sin(t * 5);
-  g.setLineDash([18, 10]);
+  g.lineWidth = 4;
+  g.globalAlpha = 0.55 + 0.2 * Math.sin(t * 5);
+  g.setLineDash([16, 9]);
   g.lineDashOffset = -t * 40;
   g.beginPath();
-  g.arc(x, y, r, 0, Math.PI * 2);
+  g.ellipse(p[0], p[1], radius, radius * 1.15, 0, 0, Math.PI * 2);
   g.stroke();
   g.restore();
+}
+
+// small health bars over the monsters
+function monsterBars(t) {
+  for (const e of alive()) {
+    if (e.boss) continue;
+    const a = e.actor, p = world.project(a.group.position.x, a.height + (a.info.fly || 0) + 0.35, a.group.position.z);
+    if (!p[3]) continue;
+    const w = Math.max(26, p[2] * 1.2), h = Math.max(4, p[2] * 0.11);
+    g.fillStyle = "rgba(20,10,18,0.8)";
+    g.fillRect(p[0] - w / 2 - 1, p[1] - 1, w + 2, h + 2);
+    g.fillStyle = t < e.slowUntil ? "#8fd8ff" : "#e63946";
+    g.fillRect(p[0] - w / 2, p[1], w * (e.hp / e.max), h);
+  }
 }
 
 let lastFrame = now();
@@ -585,40 +691,26 @@ function frame() {
   const t = now(), dt = Math.min(0.05, t - lastFrame);
   lastFrame = t;
   trackHands(t);
-  if (live && mode === "solo") soloTick(t);
+  if (live && mode === "story") storyTick(t, dt);
   fx.update(dt);
-  me.flash = Math.max(0, me.flash - dt * 4);
-  foe.flash = Math.max(0, foe.flash - dt * 4);
+  if (world) world.render(dt, { home: mode === "home", shake: fx.shake });
 
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const [sx, sy] = fx.offset();
-  g.translate(sx, sy);
-  const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, "#1c1238");
-  bg.addColorStop(1, "#07040f");
-  g.fillStyle = bg;
-  g.fillRect(-20, -20, W + 40, H + 40);
-  const m = coverMap();
-  if (cameraOn && mode !== "home") {
-    g.save();
-    g.translate(W, 0);
-    g.scale(-1, 1);
-    g.drawImage(video, m.ox, m.oy, m.dw, m.dh);
-    g.restore();
-    g.fillStyle = "rgba(10, 6, 24, 0.5)";
-    g.fillRect(-20, -20, W + 40, H + 40);
-  }
+  g.clearRect(0, 0, W, H);
   if (mode !== "home") {
-    drawFoe(t);
-    if (me.shield > 0) shieldArc(W / 2, H + 40, Math.min(W * 0.42, 420), t);
+    if (world) {
+      if (mode === "story") monsterBars(t);
+      if (me.shield > 0) { const p = world.project(0, 1.1, HERO_Z); shieldRing(p, p[2] * 1.1, t); }
+      if (rival && rival.shield > 0) { const p = pointOf(rival); shieldRing(p, p[2] * 1.1, t); }
+    }
     if (t < lastTrail.until) glowPath(lastTrail.pts, lastTrail.col, 7, Math.min(1, (lastTrail.until - t) / 0.4));
-    if (tracker.drawing) glowPath(tracker.points.map((p) => toScreen(p, m)), "#ffd682", 6);
+    if (tracker.drawing) glowPath(tracker.points.map(toScreen), "#ffd682", 6);
     if (pointer) glowPath(pointer, "#ffd682", 6);
     if (cameraOn && tracker.tip) {
-      const [x, y] = toScreen(tracker.tip, m);
+      const [x, y] = toScreen(tracker.tip);
       g.save();
       g.globalCompositeOperation = "lighter";
-      g.strokeStyle = tracker.drawing ? "#ffd682" : "rgba(255,255,255,0.7)";
+      g.strokeStyle = tracker.drawing ? "#ffd682" : "rgba(255,255,255,0.8)";
       g.lineWidth = 2.5;
       g.beginPath();
       g.arc(x, y, tracker.drawing ? 9 : 15, 0, Math.PI * 2);
@@ -632,12 +724,14 @@ function frame() {
 }
 
 // ---------------------------------------------------------------- buttons
-$("btn-solo").onclick = () => modelReady && startSolo();
-$("btn-host").onclick = () => modelReady && hostDuel();
+const ready = () => modelReady && world && world.hero;
+$("btn-story").onclick = () => ready() && startStory();
+$("btn-free").onclick = () => ready() && startFree();
+$("btn-host").onclick = () => ready() && hostDuel();
 $("join-form").onsubmit = (e) => {
   e.preventDefault();
   const code = $("join-code").value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (!modelReady) return;
+  if (!ready()) return;
   if (code.length !== 5) { homeStatus("A room code has five letters or digits.", true); return; }
   joinDuel(code);
 };
@@ -656,24 +750,40 @@ $("copy-link").onclick = async () => {
 };
 $("again").onclick = () => {
   show("result", false);
-  if (mode === "solo") startSolo();
+  if (mode === "story") startStory();
+  else if (mode === "free") startFree();
   else if (conn && conn.open) { conn.send({ type: "rematch" }); startDuel(); }
   else toMenu();
 };
+window.addEventListener("keydown", (e) => {
+  if (mode !== "home" || !ready() || e.target === $("join-code")) return;
+  if (e.key === "1") startStory();
+  if (e.key === "2") startFree();
+  if (e.key === "3") hostDuel();
+});
 
 // ---------------------------------------------------------------- start
 async function init() {
-  for (const b of [$("btn-solo"), $("btn-host")]) b.disabled = true;
+  const buttons = [$("btn-story"), $("btn-free"), $("btn-host")];
+  for (const b of buttons) b.disabled = true;
+  try {
+    const { World } = await import("./world.js");
+    world = new World($("world"));
+  } catch (e) {
+    homeStatus("This browser could not start 3D graphics (WebGL). Try Chrome or Edge on a laptop.", true);
+    return;
+  }
   requestAnimationFrame(frame);
   try {
+    homeStatus("Loading the village and the neural network...");
     ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/";
     ort.env.wasm.numThreads = 1;
-    await model.load("models/rune_cnn_air.onnx");
+    await Promise.all([model.load("models/rune_cnn_air.onnx"), world.load("models3d/")]);
     modelReady = true;
-    for (const b of [$("btn-solo"), $("btn-host")]) b.disabled = false;
+    for (const b of buttons) b.disabled = false;
     homeStatus("Ready.");
   } catch (e) {
-    homeStatus("The neural network could not be loaded. Reload the page.", true);
+    homeStatus("The game could not be loaded. Reload the page.", true);
     return;
   }
   const invite = (params.get("join") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -684,7 +794,7 @@ async function init() {
   if (DEBUG) debugRun();
 }
 
-// ?debug=solo | host | join (with &code=XXXXX): plays by itself so the page can be checked without a camera
+// ?debug=story | free | host | join (with &code=XXXXX): plays by itself so the page can be checked without a camera
 function debugRun() {
   const tri = (cx, cy, r) => {
     const c = [[cx, cy - r], [cx + r, cy + r * 0.8], [cx - r, cy + r * 0.8], [cx, cy - r]], pts = [];
@@ -695,14 +805,15 @@ function debugRun() {
   const report = () => {
     let el = $("debug");
     if (!el) { el = document.createElement("pre"); el.id = "debug"; el.hidden = true; document.body.append(el); }
-    el.textContent = JSON.stringify({ mode, live, me: [me.hp, me.shield], foe: [foe.hp, foe.shield], stats, verdict: $("verdict").textContent, camera: cameraOn });
+    el.textContent = JSON.stringify({ mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
   };
   setInterval(report, 200);
   const code = (params.get("code") || "TEST1").toUpperCase();
-  if (DEBUG === "solo") startSolo();
+  if (DEBUG === "story") startStory();
+  if (DEBUG === "free") startFree();
   if (DEBUG === "host") hostDuel(code);
   if (DEBUG === "join") setTimeout(() => joinDuel(code), 2500);
-  const casts = DEBUG === "host" ? [] : [1500, 2800];
+  const casts = DEBUG === "host" ? [] : DEBUG === "story" ? [7000, 9000, 14000] : [1500, 2800];
   const wait = setInterval(() => {
     if (!live) return;
     clearInterval(wait);

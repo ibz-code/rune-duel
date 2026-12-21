@@ -9,32 +9,42 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<canvas id="world"></canvas>
 <canvas id="stage"></canvas>
-<video id="cam" playsinline muted></video>
 
 <div id="hud" hidden>
-  <button id="leave" class="ghost">Leave</button>
-  <div id="input-status"><span class="dot"></span><span id="input-text">Starting...</span></div>
+  <button id="leave" class="ghost">Menu</button>
 
-  <div id="foe" class="bar-block">
-    <div class="bar-name"><span id="foe-name">Training Golem</span><span id="foe-note"></span></div>
-    <div class="bar"><div class="fill foe-fill" id="foe-hp"></div><div class="shield" id="foe-shield"></div><span id="foe-num"></span></div>
-  </div>
-
-  <div id="me" class="bar-block">
-    <div class="bar-name"><span>You</span><span id="me-note"></span></div>
+  <div id="me" class="plate">
+    <div class="plate-name">Archmage<span id="me-note"></span></div>
     <div class="bar"><div class="fill me-fill" id="me-hp"></div><div class="shield" id="me-shield"></div><span id="me-num"></span></div>
   </div>
 
-  <div id="insight">
-    <div class="label">What the network saw</div>
-    <div class="insight-row">
-      <canvas id="seen" width="28" height="28"></canvas>
-      <div id="probs"></div>
-    </div>
-    <div id="verdict">Draw a rune</div>
+  <div id="wave">
+    <div id="wave-title">Wave 1 / 4</div>
+    <div id="wave-sub">0</div>
+  </div>
+  <div id="foe" class="bar-block" hidden>
+    <div class="bar-name"><span id="foe-name">Rival Wizard</span><span id="foe-note"></span></div>
+    <div class="bar"><div class="fill foe-fill" id="foe-hp"></div><div class="shield" id="foe-shield"></div><span id="foe-num"></span></div>
   </div>
 
+  <div id="side">
+    <div id="camera-box">
+      <video id="cam" playsinline muted></video>
+      <div id="input-status"><span class="dot"></span><span id="input-text">Starting...</span></div>
+    </div>
+    <div id="insight">
+      <div class="label">AI insight</div>
+      <div class="insight-row">
+        <canvas id="seen" width="28" height="28"></canvas>
+        <div id="probs"></div>
+      </div>
+      <div id="verdict">Draw a rune</div>
+    </div>
+  </div>
+
+  <div id="banner"><div id="banner-title"></div><div id="banner-sub"></div></div>
   <div id="toast"></div>
   <div id="legend"></div>
 </div>
@@ -42,35 +52,35 @@
 <section id="home" class="screen">
   <div class="home-inner">
     <p class="eyebrow">Deep Learning Semester Project</p>
-    <h1>RUNE <span>DUEL</span></h1>
+    <h1>RUNE DUEL</h1>
+    <div class="rule"><i></i></div>
     <p class="tagline">Draw a rune in the air. Cast a spell.</p>
 
     <div class="cards">
-      <button class="card" id="btn-solo">
-        <span class="card-title">Practice</span>
-        <span class="card-text">Fight a training golem.<br>Learn the six runes.</span>
+      <button class="card" id="btn-story">
+        <span class="card-title">Adventure</span>
+        <span class="card-text">Defend the village<br>against waves of monsters</span>
       </button>
-      <button class="card" id="btn-host">
-        <span class="card-title">Create a duel</span>
-        <span class="card-text">Get a room code.<br>Send it to a friend.</span>
+      <button class="card" id="btn-free">
+        <span class="card-title">Free Cast</span>
+        <span class="card-text">No enemies, no cooldowns.<br>Practise your runes</span>
       </button>
-      <div class="card card-join">
-        <span class="card-title">Join a duel</span>
-        <form id="join-form">
-          <input id="join-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code">
-          <button type="submit">Join</button>
-        </form>
+      <div class="card card-duel">
+        <span class="card-title">Duel</span>
+        <span class="card-text">Wizard against wizard, by room code</span>
+        <div class="duel-row">
+          <button id="btn-host">Create room</button>
+          <form id="join-form">
+            <input id="join-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code">
+            <button type="submit">Join</button>
+          </form>
+        </div>
       </div>
     </div>
 
-    <p id="home-status" class="status">Loading the neural network...</p>
-
-    <div class="how">
-      <div><b>1</b> Allow the camera and hold up one hand.</div>
-      <div><b>2</b> Touch thumb to index finger, draw a shape, let go.</div>
-      <div><b>3</b> No camera? Hold the mouse button (or your finger) and draw.</div>
-    </div>
-    <p class="fine">Your camera picture never leaves this browser. In a duel only the spell name and health are sent.</p>
+    <p id="home-status" class="status">Loading...</p>
+    <p class="how">Allow the camera, touch thumb to index finger, draw a shape and let go. No camera? Hold the mouse button, or a finger, and draw.</p>
+    <p class="fine">Your camera picture never leaves this browser. In a duel only the spell name and health are sent.<br>Characters: "Animated Wizard" by Quaternius (CC-BY 3.0); Green Blob, Ghost, Yeti, Demon by Quaternius (CC0), via poly.pizza.</p>
   </div>
 </section>
 
@@ -99,6 +109,9 @@
 
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -152,7 +152,15 @@ export class FX {
 }
 
 // One function per spell. from and to are [x, y] on screen; onLand runs when the hit arrives.
-export function castFx(fx, id, from, to, col, onLand, size) {
+export function castFx(fx0, id, from, to, col, onLand, size, k = 1) {
+  // k shrinks the effect for targets that are far away in the 3D scene
+  const fx = Object.create(fx0);
+  fx.burst = (x, y, c, n = 30, sp = 260, life = 0.7, sz = 5, grav = 0) => fx0.burst(x, y, c, n, sp * k, life, Math.max(1.5, sz * k), grav * k);
+  fx.ring = (x, y, c, r = 140, life = 0.5, width = 6) => fx0.ring(x, y, c, r * k, life, Math.max(2, width * k));
+  fx.shot = (a, b, c, o = {}, cb = null) => fx0.shot(a, b, c, { ...o, size: (o.size || 16) * Math.max(0.55, k) }, cb);
+  fx.bolt = (a, b, c, life) => fx0.bolt(a, b, c, life);
+  fx.flashScreen = (c, amount) => fx0.flashScreen(c, amount);
+  Object.defineProperty(fx, "shake", { get: () => fx0.shake, set: (v) => { fx0.shake = v; } });
   const [w, h] = size;
   const land = (burst) => () => { burst(); if (onLand) onLand(); };
   switch (id) {

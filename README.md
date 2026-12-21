@@ -1,6 +1,6 @@
 # Rune Duel in the browser
 
-A web version of the game. It uses the same trained network as the desktop game (`models/rune_cnn_air.onnx`) and the same steps to turn a drawn path into a 28 x 28 picture, so a rune is read the same way in both.
+A web version of the game, with the same village, characters and three modes (Adventure, Free Cast, Duel) drawn in 3D in the browser. It uses the same trained network as the desktop game (`models/rune_cnn_air.onnx`) and the same steps to turn a drawn path into a 28 x 28 picture, so a rune is read the same way in both.
 
 It is a plain static site: no server code, no build step.
 
@@ -10,9 +10,11 @@ It is a plain static site: no server code, no build step.
 |---|---|
 | `index.html`, `style.css` | The page |
 | `js/runes.js` | Pinch tracking, the 28 x 28 picture, the call to the network |
-| `js/app.js` | Game rules, practice mode, the duel, drawing the screen |
+| `js/world.js` | The 3D village, the characters and their animations (Three.js) |
+| `js/app.js` | Game rules, Adventure, Free Cast, the duel, the screen overlay |
 | `js/fx.js` | Spell effects |
 | `models/rune_cnn_air.onnx` | The fine-tuned CNN, 614 KB |
+| `models3d/` | The same character models as the desktop game |
 | `fonts/` | Cinzel and Barlow, both under the SIL Open Font License |
 
 ## Try it on this laptop
@@ -43,9 +45,15 @@ No picture or video is sent. Each browser checks every message before using it.
 
 ## Putting it online
 
+It is live at https://ibz-code.github.io/rune-duel/ (GitHub Pages, repository `ibz-code/rune-duel`). The publishing copy is the folder `rune-duel-web` next to `sign-wizard`: copy changed files there, commit and push, and the site updates in about a minute.
+
 
 ## Limits
 
-- The page loads three libraries from public CDNs (ONNX Runtime Web, MediaPipe Tasks Vision, PeerJS) and the hand model from Google's model storage. If one of them is unreachable the page does not fully work.
+- The page loads four libraries from public CDNs (Three.js, ONNX Runtime Web, MediaPipe Tasks Vision, PeerJS) and the hand model from Google's model storage. If one of them is unreachable the page does not fully work.
 - The duel uses the free public PeerJS server only to introduce the two browsers. On some university or company networks a direct connection is blocked and the duel will not start.
 - The network was fine-tuned on one person's air-drawn runes.
+
+## Credits
+
+Characters: "Animated Wizard" by Quaternius (CC-BY 3.0); Green Blob, Ghost, Yeti and Demon by Quaternius (CC0), via poly.pizza.
