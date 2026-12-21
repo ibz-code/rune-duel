@@ -640,12 +640,12 @@ function toMenu() {
 // ---------------------------------------------------------------- camera and hand tracking
 async function startCamera() {
   if (cameraOn) {
-    inputStatus("Camera on. Pinch to draw.", "on");
+    inputStatus(isTouch() ? "Camera on. Pinch, or draw with a finger." : "Camera on. Pinch to draw.", "on");
     return;
   }
-  inputStatus("Mouse mode: hold and draw", "");
+  inputStatus(isTouch() ? "Draw a rune with a finger" : "Mouse mode: hold and draw", "");
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    inputStatus("No camera. Hold the mouse and draw.", "bad");
+    inputStatus(isTouch() ? "No camera. Draw with a finger." : "No camera. Hold the mouse and draw.", "bad");
     return;
   }
   try {
@@ -664,9 +664,9 @@ async function startCamera() {
       });
     }
     cameraOn = true;
-    inputStatus("Camera on. Pinch to draw.", "on");
+    inputStatus(isTouch() ? "Camera on. Pinch, or draw with a finger." : "Camera on. Pinch to draw.", "on");
   } catch (e) {
-    inputStatus("No camera. Hold the mouse and draw.", "bad");
+    inputStatus(isTouch() ? "No camera. Draw with a finger." : "No camera. Hold the mouse and draw.", "bad");
   }
 }
 
@@ -704,6 +704,7 @@ window.addEventListener("blur", () => keys.clear());
 
 // the on-screen stick for phones and tablets: drag the knob to walk, push it to the edge to run
 const joy = { x: 0, y: 0, id: null };
+const isTouch = () => document.body.classList.contains("touch");
 if (window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0) document.body.classList.add("touch");
 window.addEventListener("touchstart", () => document.body.classList.add("touch"), { once: true, passive: true });
 {
@@ -774,27 +775,37 @@ function moveHero(t, dt) {
 }
 
 // ---------------------------------------------------------------- mouse and touch
+// One finger (or the mouse) draws at a time; another finger can hold the walking stick meanwhile.
+let pointerId = null;
 stage.addEventListener("pointerdown", (e) => {
-  if (!live) return;
+  if (!live || paused || pointer) return;
+  if (e.pointerType === "touch") document.body.classList.add("touch");
   pointer = [[e.clientX, e.clientY]];
+  pointerId = e.pointerId;
   stage.setPointerCapture(e.pointerId);
+  e.preventDefault();
 });
 stage.addEventListener("pointermove", (e) => {
-  if (!pointer) return;
+  if (!pointer || e.pointerId !== pointerId) return;
   const last = pointer[pointer.length - 1];
   if (Math.hypot(e.clientX - last[0], e.clientY - last[1]) >= 3) pointer.push([e.clientX, e.clientY]);
 });
-function endPointer() {
-  if (!pointer) return;
+function endPointer(e) {
+  if (!pointer || e.pointerId !== pointerId) return;
   const pts = pointer;
   pointer = null;
   if (pts.length < 6) return;
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   if (Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < 40) return;
+  $("draw-tip").hidden = true;
   onStroke(pts, pts);
 }
 stage.addEventListener("pointerup", endPointer);
-stage.addEventListener("pointercancel", () => { pointer = null; });
+stage.addEventListener("pointercancel", (e) => { if (e.pointerId === pointerId) pointer = null; });
+stage.addEventListener("contextmenu", (e) => e.preventDefault());
+// stop a double tap or a two-finger pinch from zooming the page in the middle of a game
+document.addEventListener("gesturestart", (e) => e.preventDefault());
+document.addEventListener("dblclick", (e) => { if (mode !== "home") e.preventDefault(); });
 
 // ---------------------------------------------------------------- drawing the frame
 function glowPath(pts, col, width, alpha = 1) {
@@ -982,7 +993,7 @@ function debugRun() {
   const report = () => {
     let el = $("debug");
     if (!el) { el = document.createElement("pre"); el.id = "debug"; el.hidden = true; document.body.append(el); }
-    el.textContent = JSON.stringify({ touch: document.body.classList.contains("touch"), paused, clock: Math.round(now() * 10) / 10, hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
+    el.textContent = JSON.stringify({ status: $("input-text").textContent, touch: document.body.classList.contains("touch"), paused, clock: Math.round(now() * 10) / 10, hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
   };
   setInterval(report, 200);
   const code = (params.get("code") || "TEST1").toUpperCase();

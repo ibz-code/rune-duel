@@ -16,6 +16,10 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #7fb4f2; color: var(--cream); font-family: "Barlow", "Segoe UI", sans-serif; font-weight: 500; }
 #world, #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #stage { touch-action: none; }
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+input { -webkit-user-select: text; user-select: text; }
+#draw-tip { display: none; position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); padding: 5px 14px; border-radius: 999px; background: rgba(13, 9, 25, 0.62); font-size: 13.5px; white-space: nowrap; }
+body.touch #draw-tip:not([hidden]) { display: block; }
 [hidden] { display: none !important; }
 
 button, input { font: inherit; color: inherit; }
