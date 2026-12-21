@@ -22,17 +22,17 @@ const WALK = 4.2, RUN = 7.5;
 
 // dmg: against monsters. duel: against another wizard (100 health).
 const SPELLS = {
-  triangle: { id: "fireball", name: "Fireball", kind: "attack", dmg: 30, duel: 30, splash: 3, col: "#ff7a30" },
-  square: { id: "water", name: "Water Blast", kind: "attack", dmg: 22, duel: 22, push: 5, breaker: true, col: "#4aa3ff" },
-  line: { id: "frost", name: "Frost Shard", kind: "attack", dmg: 15, duel: 15, slow: 2.5, col: "#bfeaff" },
-  zigzag: { id: "storm", name: "Storm", kind: "attack", dmg: 18, duel: 18, area: 7, pierce: true, col: "#a08cff" },
-  star: { id: "heal", name: "Heal", kind: "heal", amount: 25, col: "#ffe066" },
-  circle: { id: "shield", name: "Shield", kind: "shield", amount: 40, col: "#dcdcf2" },
+  triangle: { id: "fireball", name: "Fireball", kind: "attack", dmg: 30, duel: 30, splash: 3, col: "#ff7a30", text: "30 damage. Splashes onto monsters next to the target." },
+  square: { id: "water", name: "Water Blast", kind: "attack", dmg: 22, duel: 22, push: 5, breaker: true, col: "#4aa3ff", text: "22 damage. Pushes monsters back and breaks a rival's shield." },
+  line: { id: "frost", name: "Frost Shard", kind: "attack", dmg: 15, duel: 15, slow: 2.5, col: "#bfeaff", text: "15 damage. Slows the target for 2.5 seconds." },
+  zigzag: { id: "storm", name: "Storm", kind: "attack", dmg: 18, duel: 18, area: 7, pierce: true, col: "#a08cff", text: "18 damage to every monster near the target. Goes through shields." },
+  star: { id: "heal", name: "Heal", kind: "heal", amount: 25, col: "#ffe066", text: "Restores 25 health." },
+  circle: { id: "shield", name: "Shield", kind: "shield", amount: 40, col: "#dcdcf2", text: "Absorbs the next 40 damage." },
 };
 const ULTS = {
-  triangle: { id: "meteor", name: "Meteor", kind: "attack", dmg: 120, duel: 55, area: 9, col: "#ff5a22" },
-  line: { id: "zero", name: "Absolute Zero", kind: "attack", dmg: 90, duel: 40, area: 99, slow: 6, col: "#c4efff" },
-  zigzag: { id: "thunder", name: "Thunder God", kind: "attack", dmg: 100, duel: 45, area: 99, pierce: true, col: "#b9a8ff" },
+  triangle: { id: "meteor", name: "Meteor", kind: "attack", dmg: 120, duel: 55, area: 9, col: "#ff5a22", text: "A rain of fire: 120 damage in a wide area (55 in a duel)." },
+  line: { id: "zero", name: "Absolute Zero", kind: "attack", dmg: 90, duel: 40, area: 99, slow: 6, col: "#c4efff", text: "90 damage to every monster and a 6 second slow (40 in a duel)." },
+  zigzag: { id: "thunder", name: "Thunder God", kind: "attack", dmg: 100, duel: 45, area: 99, pierce: true, col: "#b9a8ff", text: "100 damage to every monster, through shields (45 in a duel)." },
 };
 const BY_ID = {};
 for (const s of [...Object.values(SPELLS), ...Object.values(ULTS)]) BY_ID[s.id] = s;
@@ -85,7 +85,9 @@ let posSentAt = 0;
 function newWizard(hp = 100) {
   return { hp, max: hp, shield: 0, slowUntil: 0 };
 }
-const now = () => performance.now() / 1000;
+// the game clock stops while the game is paused
+let paused = false, pausedAt = 0, clockOffset = 0;
+const now = () => (paused ? pausedAt : performance.now() / 1000 - clockOffset);
 const power = (conf) => (conf >= 0.9 ? 1.3 : conf >= 0.75 ? 1.15 : 1);
 
 // ---------------------------------------------------------------- where things are on screen
@@ -125,6 +127,10 @@ $("legend").innerHTML = CLASSES.map((r, i) => {
   return `<div class="slot"><b>${i + 1}</b><svg viewBox="0 0 32 32" fill="none" stroke="${s.col}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[r]}"/></svg><strong>${s.name}</strong><small>${r}</small></div>`;
 }).join("");
 $("probs").innerHTML = CLASSES.map((r) => `<div class="prob" data-r="${r}"><span>${r}</span><i><b style="width:0"></b></i></div>`).join("");
+
+const bookRow = (r, s, twice) => `<div class="spell"><div class="${twice ? "twice" : ""}"><svg viewBox="0 0 32 32" fill="none" stroke="${s.col}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="${ICONS[r]}"/></svg></div><div><strong style="color:${s.col}">${s.name} <small style="color:#cdc8e0;font-weight:500">${r}${twice ? ", twice" : ""}</small></strong><span>${s.text}</span></div></div>`;
+$("book-spells").innerHTML = CLASSES.map((r) => bookRow(r, SPELLS[r], false)).join("");
+$("book-ults").innerHTML = Object.keys(ULTS).map((r) => bookRow(r, ULTS[r], true)).join("");
 
 function show(id, on) { $(id).hidden = !on; }
 function homeStatus(text, bad = false) {
@@ -204,7 +210,7 @@ function showInsight(r) {
 
 // stroke: [[x, y], ...]; screen: the same path in screen pixels, for the afterglow
 async function onStroke(stroke, screen) {
-  if (!modelReady || !live) return;
+  if (!modelReady || !live || paused) return;
   const r = await model.predict([stroke]);
   if (!live) return;
   showInsight(r);
@@ -582,7 +588,42 @@ function finish(won, why = "") {
   setTimeout(() => show("result", true), 1300);
 }
 
+// ---------------------------------------------------------------- pause and spellbook
+// A duel cannot stop for one player, so there the menus open over a game that keeps running.
+function setPaused(on) {
+  const stop = on && mode !== "duel";
+  if (stop && !paused) {
+    pausedAt = performance.now() / 1000 - clockOffset;
+    paused = true;
+  } else if (!on && paused) {
+    paused = false;
+    clockOffset = performance.now() / 1000 - pausedAt;
+  }
+  keys.clear();
+}
+function openPause() {
+  if (mode === "home" || !live) return;
+  setPaused(true);
+  $("pause-text").textContent = mode === "duel" ? "The duel keeps running while this menu is open." : "The game is waiting for you.";
+  show("pause", true);
+}
+function closePause() {
+  show("pause", false);
+  if ($("book").hidden) setPaused(false);
+}
+function openBook() {
+  if (mode !== "home" && live) setPaused(true);
+  show("book", true);
+}
+function closeBook() {
+  show("book", false);
+  if ($("pause").hidden) setPaused(false);
+}
+
 function toMenu() {
+  show("pause", false);
+  show("book", false);
+  setPaused(false);
   live = false;
   mode = "home";
   closeNet();
@@ -665,7 +706,7 @@ function moveHero(t, dt) {
   if (!a) return;
   let dx = (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
   let dz = (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
-  const moving = live && (dx || dz) && !a.dead;
+  const moving = live && !paused && (dx || dz) && !a.dead;
   if (moving) {
     const len = Math.hypot(dx, dz), run = keys.has("shift"), step = (run ? RUN : WALK) * (t < me.slowUntil ? 0.5 : 1) * dt;
     dx /= len;
@@ -764,9 +805,9 @@ function monsterBars(t) {
 
 let lastFrame = now();
 function frame() {
-  const t = now(), dt = Math.min(0.05, t - lastFrame);
+  const t = now(), dt = Math.max(0, Math.min(0.05, t - lastFrame));
   lastFrame = t;
-  trackHands(t);
+  if (!paused) trackHands(t);
   if (live && mode === "story") storyTick(t, dt);
   fx.update(dt);
   if (world) {
@@ -816,6 +857,22 @@ $("join-form").onsubmit = (e) => {
 };
 $("sound").onclick = () => { $("sound").textContent = sound.toggle() ? "Sound on" : "Sound off"; };
 for (const b of document.querySelectorAll("button")) b.addEventListener("click", () => sound.play("click"));
+$("pause-btn").onclick = openPause;
+$("resume").onclick = closePause;
+$("book-btn").onclick = openBook;
+$("home-book").onclick = openBook;
+$("pause-book").onclick = openBook;
+$("book-close").onclick = closeBook;
+window.addEventListener("keydown", (e) => {
+  if (e.target === $("join-code")) return;
+  const k = e.key.toLowerCase();
+  if (k === "b") { if ($("book").hidden) openBook(); else closeBook(); }
+  if (k === "escape") {
+    if (!$("book").hidden) closeBook();
+    else if (!$("pause").hidden) closePause();
+    else openPause();
+  }
+});
 $("lobby-back").onclick = toMenu;
 $("leave").onclick = toMenu;
 $("to-menu").onclick = toMenu;
@@ -837,7 +894,7 @@ $("again").onclick = () => {
   else toMenu();
 };
 window.addEventListener("keydown", (e) => {
-  if (mode !== "home" || !ready() || e.target === $("join-code")) return;
+  if (mode !== "home" || !ready() || e.target === $("join-code") || !$("book").hidden) return;
   if (e.key === "1") startStory();
   if (e.key === "2") startFree();
   if (e.key === "3") hostDuel();
@@ -886,12 +943,14 @@ function debugRun() {
   const report = () => {
     let el = $("debug");
     if (!el) { el = document.createElement("pre"); el.id = "debug"; el.hidden = true; document.body.append(el); }
-    el.textContent = JSON.stringify({ hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
+    el.textContent = JSON.stringify({ paused, clock: Math.round(now() * 10) / 10, hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
   };
   setInterval(report, 200);
   const code = (params.get("code") || "TEST1").toUpperCase();
   if (DEBUG === "story") { startStory(); keys.add("a"); keys.add("w"); setTimeout(() => keys.clear(), 1500); }
   if (DEBUG === "free") startFree();
+  if (DEBUG === "pause") { startStory(); setTimeout(openPause, 5000); }
+  if (DEBUG === "book") { startStory(); setTimeout(openBook, 5000); }
   if (DEBUG === "host") hostDuel(code);
   if (DEBUG === "join") setTimeout(() => joinDuel(code), 2500);
   const casts = DEBUG === "host" ? [] : DEBUG === "story" ? [7000, 9000, 14000] : [1500, 2800];

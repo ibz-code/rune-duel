@@ -13,8 +13,10 @@
 <canvas id="stage"></canvas>
 
 <div id="hud" hidden>
-  <button id="leave" class="ghost">Menu</button>
-  <button id="sound" class="ghost">Sound on</button>
+  <div id="corner">
+    <button id="pause-btn" class="ghost">Pause <kbd>Esc</kbd></button>
+    <button id="book-btn" class="ghost">Spellbook <kbd>B</kbd></button>
+  </div>
   <div id="keys">WASD or arrows: walk &nbsp; Shift: run</div>
 
   <div id="me" class="plate">
@@ -81,8 +83,34 @@
     </div>
 
     <p id="home-status" class="status">Loading...</p>
+    <p><button id="home-book" class="ghost">Spellbook <kbd>B</kbd></button></p>
     <p class="how">Allow the camera, touch thumb to index finger, draw a shape and let go. No camera? Hold the mouse button, or a finger, and draw. Walk with WASD or the arrow keys.</p>
     <p class="fine">Your camera picture never leaves this browser. In a duel only the spell name and health are sent.<br>Characters: "Animated Wizard" by Quaternius (CC-BY 3.0); Green Blob, Ghost, Yeti, Demon by Quaternius (CC0), via poly.pizza.</p>
+  </div>
+</section>
+
+<section id="pause" class="screen" hidden>
+  <div class="panel">
+    <h2>Paused</h2>
+    <p id="pause-text">The game is waiting for you.</p>
+    <div class="menu-col">
+      <button id="resume">Resume <kbd>Esc</kbd></button>
+      <button id="pause-book" class="ghost">Spellbook <kbd>B</kbd></button>
+      <button id="sound" class="ghost">Sound on</button>
+      <button id="leave" class="ghost">Back to menu</button>
+    </div>
+  </div>
+</section>
+
+<section id="book" class="screen" hidden>
+  <div class="panel book">
+    <h2>Spellbook</h2>
+    <p class="book-lead">Pinch thumb and index finger, draw the rune, let go.</p>
+    <div id="book-spells"></div>
+    <h3>Ultimates: draw the same rune twice within ten seconds</h3>
+    <div id="book-ults"></div>
+    <p class="book-rules">The surer the network is, the stronger the spell: 90% or more is Perfect (power x1.3), 75% or more is Good (x1.15). Under 50% the spell fizzles. An ultimate needs 12 seconds to recharge.</p>
+    <div class="row"><button id="book-close">Close <kbd>B</kbd></button></div>
   </div>
 </section>
 
