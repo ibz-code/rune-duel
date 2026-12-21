@@ -10,9 +10,9 @@ It is a plain static site: no server code, no build step.
 |---|---|
 | `index.html`, `style.css` | The page |
 | `js/runes.js` | Pinch tracking, the 28 x 28 picture, the call to the network |
-| `js/world.js` | The 3D village, the characters and their animations (Three.js) |
-| `js/app.js` | Game rules, Adventure, Free Cast, the duel, the screen overlay |
-| `js/fx.js` | Spell effects |
+| `js/world.js` | The 3D village, characters, spell effects and breaking houses (Three.js) |
+| `js/app.js` | Game rules, the three modes, the duel, walking, pause, spellbook, touch controls |
+| `js/fx.js` | The flat layer over the 3D picture: screen flash, shake, the glowing trail of a stroke |
 | `js/sound.js` | Sound effects made with the Web Audio API, no audio files |
 | `models/rune_cnn_air.onnx` | The fine-tuned CNN, 614 KB |
 | `models3d/` | The same character models as the desktop game |
@@ -35,12 +35,26 @@ Open http://127.0.0.1:8765 in Chrome or Edge. The camera only works on `localhos
 
 Without a camera the player holds the mouse button, or a finger on a touch screen, and draws. The drawing goes through the same network.
 
+## Controls
+
+| Action | Laptop | Phone or tablet |
+|---|---|---|
+| Draw a rune | Pinch and draw in the air, or hold the mouse button and draw | Draw on the screen with a finger, or pinch in the air |
+| Walk | WASD or arrow keys | On-screen stick, bottom left |
+| Run | Hold Shift | Push the stick to its edge |
+| Spellbook | B | Spellbook button |
+| Pause | Esc | Pause button |
+
+With no monster to aim at, a spell flies the way the wizard is facing and stops at the first wall, which is how to break a house in Free Cast. Pause stops the game in Adventure and Free Cast. A duel keeps running while the pause menu is open.
+
 ## The duel
 
 One player creates a room and gets a five-character code. The other types it in or opens the invite link. The two browsers then connect directly to each other with WebRTC, through the PeerJS library. The messages are small:
 
     {"type": "cast", "spell": "fireball", "conf": 0.93, "ult": false}
     {"type": "hp", "hp": 61, "shield": 0, "slow": 0}
+    {"type": "pos", "x": 1.25, "z": 4.1}
+    {"type": "rematch"}
 
 No picture or video is sent. Each browser checks every message before using it.
 
@@ -48,12 +62,13 @@ No picture or video is sent. Each browser checks every message before using it.
 
 It is live at https://ibz-code.github.io/rune-duel/ (GitHub Pages, repository `ibz-code/rune-duel`). The publishing copy is the folder `rune-duel-web` next to `sign-wizard`: copy changed files there, commit and push, and the site updates in about a minute.
 
-
 ## Limits
 
 - The page loads four libraries from public CDNs (Three.js, ONNX Runtime Web, MediaPipe Tasks Vision, PeerJS) and the hand model from Google's model storage. If one of them is unreachable the page does not fully work.
 - The duel uses the free public PeerJS server only to introduce the two browsers. On some university or company networks a direct connection is blocked and the duel will not start.
 - The network was fine-tuned on one person's air-drawn runes.
+- It was checked with an automated browser using a simulated camera and simulated touch. It has not yet been tried with a real hand, on a real phone, or in a duel between two networks.
+- Broken houses are not sent in a duel, and a destroyed house still blocks walking.
 
 ## Credits
 
