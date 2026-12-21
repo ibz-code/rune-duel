@@ -62,6 +62,12 @@ No picture or video is sent. Each browser checks every message before using it.
 
 It is live at https://ibz-code.github.io/rune-duel/ (GitHub Pages, repository `ibz-code/rune-duel`). The publishing copy is the folder `rune-duel-web` next to `sign-wizard`: copy changed files there, commit and push, and the site updates in about a minute.
 
+## The desktop game
+
+`RuneDuel_desktop.zip` on the site is the full desktop game for Windows, the one the project was built and demonstrated with: https://ibz-code.github.io/rune-duel/RuneDuel_desktop.zip
+
+Extract it, run `setup.bat` once (it needs Python 3.10, 3.11 or 3.12 and the internet), then `play.bat`. The zip holds the code, the trained models and the assets.
+
 ## Limits
 
 - The page loads four libraries from public CDNs (Three.js, ONNX Runtime Web, MediaPipe Tasks Vision, PeerJS) and the hand model from Google's model storage. If one of them is unreachable the page does not fully work.

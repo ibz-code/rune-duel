@@ -64,6 +64,7 @@ button.card:hover:not(:disabled), .card-duel:hover { transform: translateY(-4px)
 
 .status { min-height: 22px; margin: 18px 0 8px; color: var(--gold); font-weight: 600; text-shadow: 0 1px 3px #000; }
 .status.bad { color: #ffa0a0; }
+.download { color: var(--gold); font-weight: 600; font-size: 15.5px; }
 .how { margin: 0 auto; max-width: 720px; font-size: 15.5px; line-height: 1.5; text-shadow: 0 1px 3px #000; }
 .fine { margin: 12px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--grey); text-shadow: 0 1px 2px #000; }
 
