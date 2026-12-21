@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rune Duel</title>
+<meta name="description" content="Draw a rune in the air with your hand. A neural network reads it and casts the spell. Play alone or duel a friend in the browser.">
+<link rel="icon" href="favicon.ico">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="stage"></canvas>
+<video id="cam" playsinline muted></video>
+
+<div id="hud" hidden>
+  <button id="leave" class="ghost">Leave</button>
+  <div id="input-status"><span class="dot"></span><span id="input-text">Starting...</span></div>
+
+  <div id="foe" class="bar-block">
+    <div class="bar-name"><span id="foe-name">Training Golem</span><span id="foe-note"></span></div>
+    <div class="bar"><div class="fill foe-fill" id="foe-hp"></div><div class="shield" id="foe-shield"></div><span id="foe-num"></span></div>
+  </div>
+
+  <div id="me" class="bar-block">
+    <div class="bar-name"><span>You</span><span id="me-note"></span></div>
+    <div class="bar"><div class="fill me-fill" id="me-hp"></div><div class="shield" id="me-shield"></div><span id="me-num"></span></div>
+  </div>
+
+  <div id="insight">
+    <div class="label">What the network saw</div>
+    <div class="insight-row">
+      <canvas id="seen" width="28" height="28"></canvas>
+      <div id="probs"></div>
+    </div>
+    <div id="verdict">Draw a rune</div>
+  </div>
+
+  <div id="toast"></div>
+  <div id="legend"></div>
+</div>
+
+<section id="home" class="screen">
+  <div class="home-inner">
+    <p class="eyebrow">Deep Learning Semester Project</p>
+    <h1>RUNE <span>DUEL</span></h1>
+    <p class="tagline">Draw a rune in the air. Cast a spell.</p>
+
+    <div class="cards">
+      <button class="card" id="btn-solo">
+        <span class="card-title">Practice</span>
+        <span class="card-text">Fight a training golem.<br>Learn the six runes.</span>
+      </button>
+      <button class="card" id="btn-host">
+        <span class="card-title">Create a duel</span>
+        <span class="card-text">Get a room code.<br>Send it to a friend.</span>
+      </button>
+      <div class="card card-join">
+        <span class="card-title">Join a duel</span>
+        <form id="join-form">
+          <input id="join-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code">
+          <button type="submit">Join</button>
+        </form>
+      </div>
+    </div>
+
+    <p id="home-status" class="status">Loading the neural network...</p>
+
+    <div class="how">
+      <div><b>1</b> Allow the camera and hold up one hand.</div>
+      <div><b>2</b> Touch thumb to index finger, draw a shape, let go.</div>
+      <div><b>3</b> No camera? Hold the mouse button (or your finger) and draw.</div>
+    </div>
+    <p class="fine">Your camera picture never leaves this browser. In a duel only the spell name and health are sent.</p>
+  </div>
+</section>
+
+<section id="lobby" class="screen" hidden>
+  <div class="panel">
+    <h2>Your room</h2>
+    <div id="room-code">-----</div>
+    <p id="lobby-text">Send this code to your opponent. The duel starts when they join.</p>
+    <div class="row">
+      <button id="copy-link">Copy invite link</button>
+      <button id="lobby-back" class="ghost">Back</button>
+    </div>
+  </div>
+</section>
+
+<section id="result" class="screen" hidden>
+  <div class="panel">
+    <h2 id="result-title">Victory</h2>
+    <p id="result-text"></p>
+    <div class="row">
+      <button id="again">Play again</button>
+      <button id="to-menu" class="ghost">Menu</button>
+    </div>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
