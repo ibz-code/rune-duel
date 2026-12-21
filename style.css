@@ -72,6 +72,8 @@ button.card:hover:not(:disabled), .card-duel:hover { transform: translateY(-4px)
 #hud { position: fixed; inset: 0; pointer-events: none; }
 #hud button { pointer-events: auto; }
 #leave { position: absolute; left: 14px; bottom: 14px; padding: 7px 14px; font-size: 14px; }
+#sound { position: absolute; left: 90px; bottom: 14px; padding: 7px 14px; font-size: 14px; }
+#keys { position: absolute; left: 14px; bottom: 58px; padding: 4px 12px; border-radius: 14px; background: rgba(13, 9, 25, 0.72); font-size: 13.5px; font-weight: 600; }
 
 .plate { position: absolute; top: 14px; left: 14px; width: min(300px, 44vw); padding: 10px 14px 12px; border-radius: 14px; }
 .plate-name { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; font-weight: 600; font-size: 14px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold); }
@@ -142,4 +144,6 @@ button.card:hover:not(:disabled), .card-duel:hover { transform: translateY(-4px)
   #wave { top: 78px; }
   .bar-block { top: 140px; width: 86vw; }
   #leave { bottom: auto; top: 78px; left: 14px; }
+  #sound { bottom: auto; top: 78px; left: 90px; }
+  #keys { display: none; }
 }

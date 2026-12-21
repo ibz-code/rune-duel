@@ -3,6 +3,7 @@
 // messages (spell name, confidence, health) go to the other player.
 import { RuneModel, Tracker, CLASSES } from "./runes.js";
 import { FX, castFx } from "./fx.js";
+import { sound } from "./sound.js";
 
 const MP_VERSION = "0.10.14";
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -16,7 +17,8 @@ const SLOW_COOLDOWN = 2.0;   // ... while slowed by frost in a duel
 const ULT_WINDOW = 10;       // same rune twice within this many seconds
 const ULT_RECHARGE = 12;
 const MAX_SHIELD = 60;
-const HERO_Z = 4;
+const START = { x: 0, z: 4 };
+const WALK = 4.2, RUN = 7.5;
 
 // dmg: against monsters. duel: against another wizard (100 health).
 const SPELLS = {
@@ -76,6 +78,9 @@ let peer = null, conn = null, roomCode = "", hpSent = "";
 let pointer = null;              // points of the stroke being drawn with mouse or touch
 let lastTrail = { pts: [], col: "#fff", until: 0 };
 let toastTimer = 0, bannerTimer = 0;
+const hero = { x: START.x, z: START.z, yaw: Math.PI, want: Math.PI, faceUntil: 0 };
+const keys = new Set();
+let posSentAt = 0;
 
 function newWizard(hp = 100) {
   return { hp, max: hp, shield: 0, slowUntil: 0 };
@@ -85,7 +90,7 @@ const power = (conf) => (conf >= 0.9 ? 1.3 : conf >= 0.75 ? 1.15 : 1);
 
 // ---------------------------------------------------------------- where things are on screen
 function heroPoint() {
-  return world ? world.project(0.5, 2.0, HERO_Z - 0.4) : [W / 2, H * 0.8, 60];
+  return world ? world.project(hero.x + 0.4, 2.0, hero.z - 0.3) : [W / 2, H * 0.8, 60];
 }
 function pointOf(e) {
   if (!world) return [W / 2, H * 0.3, 40];
@@ -93,13 +98,14 @@ function pointOf(e) {
   return world.project(a.group.position.x, a.height * 0.55 + (a.info.fly || 0), a.group.position.z);
 }
 function aimPoint() {
-  return world ? world.project(0, 1.2, -9) : [W / 2, H * 0.35, 40];
+  return world ? world.project(hero.x, 1.2, hero.z - 13) : [W / 2, H * 0.35, 40];
 }
 const fxScale = (p) => Math.max(0.3, Math.min(1, p[2] / 75));
 const alive = () => enemies.filter((e) => e.hp > 0);
 function nearest() {
   let best = null;
-  for (const e of alive()) if (!best || e.actor.group.position.z > best.actor.group.position.z) best = e;
+  const far = (e) => Math.hypot(e.actor.group.position.x - hero.x, e.actor.group.position.z - hero.z);
+  for (const e of alive()) if (!best || far(e) < far(best)) best = e;
   return best;
 }
 
@@ -209,6 +215,7 @@ async function onStroke(stroke, screen) {
     prevRune = { rune: null, t: -99 };
     lastTrail = { pts: screen, col: "#888", until: t + 0.5 };
     toast("Fizzle", "#d0cbe0", "The network was not sure. Draw it again.");
+    sound.play("fizzle");
     return;
   }
   if (mode !== "free" && t < nextCastAt) {
@@ -250,6 +257,7 @@ function hurtMe(dmg) {
   me.hp = Math.max(0, me.hp - (dmg - eaten));
   fx.hurt = 0.6;
   fx.shake = Math.max(fx.shake, 0.4);
+  sound.play("hurt");
   if (world && world.hero) world.hero.act("hit");
   if (me.hp <= 0) finish(false);
 }
@@ -264,6 +272,7 @@ function hurtMonster(e, dmg, spell) {
     return;
   }
   score += e.max;
+  sound.play("kill");
   e.actor.act("death");
   const p = pointOf(e);
   fx.burst(p[0], p[1], "#ffd682", 40, 300 * fxScale(p), 0.8, 6);
@@ -275,7 +284,7 @@ function hurtMonster(e, dmg, spell) {
 
 function landOnMonsters(target, spell, p) {
   const dmg = Math.round(spell.dmg * p);
-  const at = target ? target.actor.group.position : { x: 0, z: -9 };
+  const at = target ? target.actor.group.position : { x: hero.x, z: hero.z - 13 };
   if (world) world.flash(at.x, 1.6, at.z, spell.col, spell.area ? 130 : 70);
   for (const e of alive()) {
     const d = Math.hypot(e.actor.group.position.x - at.x, e.actor.group.position.z - at.z);
@@ -287,14 +296,18 @@ function landOnMonsters(target, spell, p) {
 function castMine(spell, conf, ult) {
   const p = power(conf), size = [W, H], from = heroPoint();
   if (world && world.hero) world.hero.act("attack");
+  sound.play(spell.id);
   if (world && (ult || spell.id === "storm")) world.mood(ult ? 1 : 0.6, ult ? 2.2 : 1.2);
   if (spell.kind === "attack") {
     const target = mode === "duel" ? rival : nearest();
+    const tp = target ? target.actor.group.position : { x: hero.x, z: hero.z - 13 };
+    hero.want = Math.atan2(tp.x - hero.x, tp.z - hero.z);
+    hero.faceUntil = now() + 1.2;
     const to = target ? pointOf(target) : aimPoint();
     castFx(fx, spell.id, from, to, spell.col, () => {
       if (!live) return;
       if (mode === "duel") {
-        if (world) world.flash(0, 1.6, rival.actor.group.position.z, spell.col, 70);
+        if (world) world.flash(rival.actor.group.position.x, 1.6, rival.actor.group.position.z, spell.col, 70);
         rival.actor.act("hit");
       } else {
         landOnMonsters(target, spell, p);
@@ -304,7 +317,7 @@ function castMine(spell, conf, ult) {
     if (spell.kind === "heal") me.hp = Math.min(me.max, me.hp + Math.round(spell.amount * p));
     if (spell.kind === "shield") me.shield = Math.min(MAX_SHIELD, me.shield + Math.round(spell.amount * p));
     castFx(fx, spell.id, from, from, spell.col, null, size);
-    if (world) world.flash(0, 1.5, HERO_Z, spell.col, 40);
+    if (world) world.flash(hero.x, 1.5, hero.z, spell.col, 40);
   }
   send({ type: "cast", spell: spell.id, conf: Math.round(conf * 100) / 100, ult });
   sendHp();
@@ -314,12 +327,14 @@ function castMine(spell, conf, ult) {
 function castRival(spell, conf, ult) {
   const p = power(conf), size = [W, H], from = pointOf(rival);
   rival.actor.act("attack");
+  sound.play(spell.id);
   if (world && (ult || spell.id === "storm")) world.mood(ult ? 1 : 0.6, ult ? 2.2 : 1.2);
   if (spell.kind === "attack") {
     castFx(fx, spell.id, from, heroPoint(), spell.col, () => {
       if (!live) return;
-      if (world) world.flash(0, 1.5, HERO_Z, spell.col, 60);
+      if (world) world.flash(hero.x, 1.5, hero.z, spell.col, 60);
       hurtWizard(me, spell, p);
+      sound.play("hurt");
       fx.hurt = 0.6;
       fx.shake = Math.max(fx.shake, 0.4);
       if (world) world.hero.act("hit");
@@ -352,6 +367,7 @@ function startStory() {
 function startWave() {
   const w = WAVES[wave++];
   banner(`Wave ${wave}`, w.text);
+  sound.play("wave");
   const t = now();
   queue = w.list.map((kind, i) => ({ kind, at: t + 1.2 + i * (kind === "demon" ? 2.6 : 1.9) }));
 }
@@ -371,17 +387,22 @@ function storyTick(t, dt) {
   }
   while (queue.length && t >= queue[0].at) spawnMonster(queue.shift().kind);
   for (const e of alive()) {
-    const pos = e.actor.group.position, stop = HERO_Z - e.info.reach;
-    if (pos.z < stop) {
-      pos.z = Math.min(stop, pos.z + e.info.speed * (t < e.slowUntil ? 0.35 : 1) * dt);
-      pos.x += (0 - pos.x) * dt * 0.12;
+    const pos = e.actor.group.position, dx = hero.x - pos.x, dz = hero.z - pos.z, d = Math.hypot(dx, dz);
+    e.actor.group.rotation.y = Math.atan2(dx, dz);
+    if (d > e.info.reach) {
+      const step = Math.min(d - e.info.reach, e.info.speed * (t < e.slowUntil ? 0.35 : 1) * dt);
+      pos.x += (dx / d) * step;
+      pos.z += (dz / d) * step;
       e.actor.setBase("walk");
     } else {
       e.actor.setBase("idle");
       if (t >= e.attackAt) {
         e.attackAt = t + (t < e.slowUntil ? 3.2 : 1.8);
         e.actor.act("attack");
-        setTimeout(() => { if (live && e.hp > 0) hurtMe(e.info.dmg); }, 380);
+        setTimeout(() => {
+          const p = e.actor.group.position;
+          if (live && e.hp > 0 && Math.hypot(hero.x - p.x, hero.z - p.z) <= e.info.reach + 1.2) hurtMe(e.info.dmg);
+        }, 380);
       }
     }
   }
@@ -505,6 +526,13 @@ function onMessage(m) {
     rival.shield = shield >= 0 && shield <= MAX_SHIELD ? shield : 0;
     rival.slowUntil = slow > 0 && slow <= 10 ? now() + slow : 0;
     if (hp <= 0 && live) finish(true);
+  } else if (m.type === "pos") {
+    // the other wizard is shown mirrored, on the far side of the road
+    const x = Number(m.x), z = Number(m.z);
+    if (!(Math.abs(x) <= 6.5 && z >= 0.5 && z <= 7.5)) return;
+    const p = rival.actor.group.position, nx = -x, nz = -7 - (z - START.z);
+    rival.actor.setBase(Math.hypot(nx - p.x, nz - p.z) > 0.02 ? "walk" : "idle");
+    p.set(nx, 0, nz);
   } else if (m.type === "rematch" && !live) {
     show("result", false);
     startDuel();
@@ -517,6 +545,8 @@ function begin(keepRival = false) {
   live = true;
   nextCastAt = ultReadyAt = 0;
   prevRune = { rune: null, t: -99 };
+  Object.assign(hero, { x: START.x, z: START.z, yaw: Math.PI, want: Math.PI, faceUntil: 0 });
+  keys.clear();
   if (world && world.hero) {
     world.hero.dead = false;
     world.hero.busy = 0;
@@ -545,6 +575,7 @@ function finish(won, why = "") {
     if (!won) world.hero.act("death");
     else if (rival) rival.actor.act("death");
   }
+  sound.play(won ? "victory" : "defeat");
   $("again").textContent = mode === "duel" ? "Rematch" : "Play again";
   $("again").disabled = mode === "duel" && !(conn && conn.open);
   fx.flashScreen(won ? "#ffe9b0" : "#ff5050", 0.5);
@@ -615,6 +646,51 @@ function trackHands(t) {
   const drawn = tracker.drawing ? tracker.points.slice() : null;
   const stroke = tracker.update(hands, t, aspect);
   if (stroke && drawn) onStroke(stroke, drawn.map(toScreen));
+}
+
+// ---------------------------------------------------------------- walking
+window.addEventListener("keydown", (e) => {
+  if (e.target === $("join-code")) return;
+  const k = e.key.toLowerCase();
+  if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", "shift"].includes(k)) {
+    keys.add(k);
+    if (k.startsWith("arrow")) e.preventDefault();
+  }
+});
+window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
+window.addEventListener("blur", () => keys.clear());
+
+function moveHero(t, dt) {
+  const a = world.hero;
+  if (!a) return;
+  let dx = (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
+  let dz = (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
+  const moving = live && (dx || dz) && !a.dead;
+  if (moving) {
+    const len = Math.hypot(dx, dz), run = keys.has("shift"), step = (run ? RUN : WALK) * (t < me.slowUntil ? 0.5 : 1) * dt;
+    dx /= len;
+    dz /= len;
+    const duel = mode === "duel";
+    const clampX = (v) => Math.max(duel ? -6 : -30, Math.min(duel ? 6 : 30, v));
+    const clampZ = (v) => Math.max(duel ? 1 : -64, Math.min(duel ? 7 : 11, v));
+    const nx = clampX(hero.x + dx * step), nz = clampZ(hero.z + dz * step);
+    if (!world.blocked(nx, hero.z)) hero.x = nx;
+    if (!world.blocked(hero.x, nz)) hero.z = nz;
+    if (t > hero.faceUntil) hero.want = Math.atan2(dx, dz);
+    a.setBase(run ? "run" : "walk");
+  } else {
+    a.setBase("idle");
+    if (t > hero.faceUntil) hero.want = Math.PI;
+  }
+  let turn = hero.want - hero.yaw;
+  turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+  hero.yaw += turn * Math.min(1, dt * 10);
+  a.group.position.set(hero.x, 0, hero.z);
+  a.group.rotation.y = hero.yaw;
+  if (mode === "duel" && live && t - posSentAt > 0.1) {
+    posSentAt = t;
+    send({ type: "pos", x: Math.round(hero.x * 100) / 100, z: Math.round(hero.z * 100) / 100 });
+  }
 }
 
 // ---------------------------------------------------------------- mouse and touch
@@ -693,14 +769,17 @@ function frame() {
   trackHands(t);
   if (live && mode === "story") storyTick(t, dt);
   fx.update(dt);
-  if (world) world.render(dt, { home: mode === "home", shake: fx.shake });
+  if (world) {
+    if (mode !== "home") moveHero(t, dt);
+    world.render(dt, { home: mode === "home", shake: fx.shake, focus: hero });
+  }
 
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   if (mode !== "home") {
     if (world) {
       if (mode === "story") monsterBars(t);
-      if (me.shield > 0) { const p = world.project(0, 1.1, HERO_Z); shieldRing(p, p[2] * 1.1, t); }
+      if (me.shield > 0) { const p = world.project(hero.x, 1.1, hero.z); shieldRing(p, p[2] * 1.1, t); }
       if (rival && rival.shield > 0) { const p = pointOf(rival); shieldRing(p, p[2] * 1.1, t); }
     }
     if (t < lastTrail.until) glowPath(lastTrail.pts, lastTrail.col, 7, Math.min(1, (lastTrail.until - t) / 0.4));
@@ -735,6 +814,8 @@ $("join-form").onsubmit = (e) => {
   if (code.length !== 5) { homeStatus("A room code has five letters or digits.", true); return; }
   joinDuel(code);
 };
+$("sound").onclick = () => { $("sound").textContent = sound.toggle() ? "Sound on" : "Sound off"; };
+for (const b of document.querySelectorAll("button")) b.addEventListener("click", () => sound.play("click"));
 $("lobby-back").onclick = toMenu;
 $("leave").onclick = toMenu;
 $("to-menu").onclick = toMenu;
@@ -805,11 +886,11 @@ function debugRun() {
   const report = () => {
     let el = $("debug");
     if (!el) { el = document.createElement("pre"); el.id = "debug"; el.hidden = true; document.body.append(el); }
-    el.textContent = JSON.stringify({ mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
+    el.textContent = JSON.stringify({ hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
   };
   setInterval(report, 200);
   const code = (params.get("code") || "TEST1").toUpperCase();
-  if (DEBUG === "story") startStory();
+  if (DEBUG === "story") { startStory(); keys.add("a"); keys.add("w"); setTimeout(() => keys.clear(), 1500); }
   if (DEBUG === "free") startFree();
   if (DEBUG === "host") hostDuel(code);
   if (DEBUG === "join") setTimeout(() => joinDuel(code), 2500);

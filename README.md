@@ -13,6 +13,7 @@ It is a plain static site: no server code, no build step.
 | `js/world.js` | The 3D village, the characters and their animations (Three.js) |
 | `js/app.js` | Game rules, Adventure, Free Cast, the duel, the screen overlay |
 | `js/fx.js` | Spell effects |
+| `js/sound.js` | Sound effects made with the Web Audio API, no audio files |
 | `models/rune_cnn_air.onnx` | The fine-tuned CNN, 614 KB |
 | `models3d/` | The same character models as the desktop game |
 | `fonts/` | Cinzel and Barlow, both under the SIL Open Font License |

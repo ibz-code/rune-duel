@@ -10,7 +10,7 @@ const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
 // name -> file, height in metres, and which clips to use
 const MODELS = {
-  wizard: { file: "hero_wizard.glb", height: 2.0, idle: "Idle", attack: ["Spell1", "Spell2"], hit: "RecieveHit", death: "Death", walk: "Walk" },
+  wizard: { file: "hero_wizard.glb", height: 2.0, idle: "Idle", attack: ["Spell1", "Spell2"], hit: "RecieveHit", death: "Death", walk: "Walk", run: "Run" },
   slime: { file: "slime.glb", height: 1.3, idle: "Idle", attack: ["Bite_Front"], hit: "HitRecieve", death: "Death", walk: "Walk" },
   ghost: { file: "ghost.glb", height: 1.7, fly: 1.3, idle: "Flying_Idle", attack: ["Headbutt"], hit: "HitReact", death: "Death", walk: "Fast_Flying" },
   yeti: { file: "yeti.glb", height: 2.8, idle: "Idle", attack: ["Attack"], hit: "HitRecieve", death: "Death", walk: "Walk" },
@@ -102,14 +102,14 @@ class Actor {
     const name = this.info[what];
     if (this.base === name) return;
     this.base = name;
-    if (this.busy <= 0 && !this.dead) this.play(name, true, what === "walk" ? 1.3 : 1);
+    if (this.busy <= 0 && !this.dead) this.play(name, true, what === "idle" ? 1 : 1.3);
   }
 
   update(dt) {
     if (this.mixer) this.mixer.update(dt);
     if (this.busy > 0 && this.busy !== Infinity) {
       this.busy -= dt;
-      if (this.busy <= 0) this.play(this.base, true, this.base === this.info.walk ? 1.3 : 1);
+      if (this.busy <= 0) this.play(this.base, true, this.base === this.info.idle ? 1 : 1.3);
     }
   }
 
@@ -204,7 +204,7 @@ export class World {
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(this.small ? 1024 : 2048, this.small ? 1024 : 2048);
     const s = this.sun.shadow.camera;
-    s.left = -34; s.right = 34; s.top = 30; s.bottom = -50; s.near = 1; s.far = 120;
+    s.left = -30; s.right = 30; s.top = 34; s.bottom = -34; s.near = 1; s.far = 120;
     this.sun.shadow.bias = -0.0006;
     this.sun.target.position.set(0, 0, -18);
     this.scene.add(this.sun, this.sun.target);
@@ -312,6 +312,12 @@ export class World {
     if (Math.abs(x) < 2.9 + margin) return false;
     for (const [cx, cz, hx, hz] of this.footprints) if (Math.abs(x - cx) < hx + margin && Math.abs(z - cz) < hz + margin) return false;
     return true;
+  }
+
+  // true where a house stands, so the wizard cannot walk through it
+  blocked(x, z) {
+    for (const [cx, cz, hx, hz] of this.footprints) if (Math.abs(x - cx) < hx - 0.7 && Math.abs(z - cz) < hz - 0.7) return true;
+    return false;
   }
 
   trees() {
@@ -477,8 +483,13 @@ export class World {
       cam.position.set(Math.sin(t * 0.07) * 1.6, 3.6 + Math.sin(t * 0.11) * 0.3, 13);
       cam.lookAt(Math.sin(t * 0.07) * -1.5, 2.4, -14);
     } else {
-      cam.position.set(1.35 + Math.sin(t * 0.4) * 0.08 + rnd(-shake, shake), 3.25 + rnd(-shake, shake), 9.4);
-      cam.lookAt(0, 1.75, -6);
+      const f = opts.focus || { x: 0, z: 4 };
+      this.camX = this.camX === undefined ? f.x : this.camX + (f.x - this.camX) * Math.min(1, dt * 6);
+      this.camZ = this.camZ === undefined ? f.z : this.camZ + (f.z - this.camZ) * Math.min(1, dt * 6);
+      cam.position.set(this.camX + 1.35 + Math.sin(t * 0.4) * 0.08 + rnd(-shake, shake), 3.9 + rnd(-shake, shake), this.camZ + 6.2);
+      cam.lookAt(this.camX, 0.6, this.camZ - 9);
+      this.sun.position.set(this.camX + 18, 30, this.camZ + 10);
+      this.sun.target.position.set(this.camX, 0, this.camZ - 14);
     }
     this.renderer.render(this.scene, cam);
   }
