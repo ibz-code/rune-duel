@@ -600,6 +600,7 @@ function setPaused(on) {
     clockOffset = performance.now() / 1000 - pausedAt;
   }
   keys.clear();
+  joy.x = joy.y = 0;
 }
 function openPause() {
   if (mode === "home" || !live) return;
@@ -701,14 +702,53 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => keys.delete(e.key.toLowerCase()));
 window.addEventListener("blur", () => keys.clear());
 
+// the on-screen stick for phones and tablets: drag the knob to walk, push it to the edge to run
+const joy = { x: 0, y: 0, id: null };
+if (window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0) document.body.classList.add("touch");
+window.addEventListener("touchstart", () => document.body.classList.add("touch"), { once: true, passive: true });
+{
+  const stick = $("stick"), knob = stick.querySelector("i");
+  const place = (e) => {
+    const r = stick.getBoundingClientRect(), reach = r.width / 2 - 20;
+    let x = e.clientX - (r.left + r.width / 2), y = e.clientY - (r.top + r.height / 2);
+    const len = Math.hypot(x, y);
+    if (len > reach) { x *= reach / len; y *= reach / len; }
+    joy.x = x / reach;
+    joy.y = y / reach;
+    knob.style.transform = `translate(${x}px, ${y}px)`;
+  };
+  const release = (e) => {
+    if (e.pointerId !== joy.id) return;
+    joy.id = null;
+    joy.x = joy.y = 0;
+    knob.style.transform = "";
+  };
+  stick.addEventListener("pointerdown", (e) => {
+    joy.id = e.pointerId;
+    stick.setPointerCapture(e.pointerId);
+    place(e);
+    e.preventDefault();
+  });
+  stick.addEventListener("pointermove", (e) => { if (e.pointerId === joy.id) place(e); });
+  stick.addEventListener("pointerup", release);
+  stick.addEventListener("pointercancel", release);
+}
+
 function moveHero(t, dt) {
   const a = world.hero;
   if (!a) return;
   let dx = (keys.has("d") || keys.has("arrowright") ? 1 : 0) - (keys.has("a") || keys.has("arrowleft") ? 1 : 0);
   let dz = (keys.has("s") || keys.has("arrowdown") ? 1 : 0) - (keys.has("w") || keys.has("arrowup") ? 1 : 0);
+  let run = keys.has("shift");
+  const push = Math.hypot(joy.x, joy.y);
+  if (!dx && !dz && push > 0.18) {
+    dx = joy.x;
+    dz = joy.y;
+    run = push > 0.9;
+  }
   const moving = live && !paused && (dx || dz) && !a.dead;
   if (moving) {
-    const len = Math.hypot(dx, dz), run = keys.has("shift"), step = (run ? RUN : WALK) * (t < me.slowUntil ? 0.5 : 1) * dt;
+    const len = Math.hypot(dx, dz), step = (run ? RUN : WALK) * (t < me.slowUntil ? 0.5 : 1) * dt;
     dx /= len;
     dz /= len;
     const duel = mode === "duel";
@@ -942,7 +982,7 @@ function debugRun() {
   const report = () => {
     let el = $("debug");
     if (!el) { el = document.createElement("pre"); el.id = "debug"; el.hidden = true; document.body.append(el); }
-    el.textContent = JSON.stringify({ paused, clock: Math.round(now() * 10) / 10, hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
+    el.textContent = JSON.stringify({ touch: document.body.classList.contains("touch"), paused, clock: Math.round(now() * 10) / 10, hero: [Math.round(hero.x * 10) / 10, Math.round(hero.z * 10) / 10], mode, live, me: [me.hp, me.shield], rival: rival && [rival.hp, rival.shield], enemies: enemies.map((e) => [e.kind, e.hp, Math.round(e.actor.group.position.z)]), wave, score, stats, verdict: $("verdict").textContent, camera: cameraOn });
   };
   setInterval(report, 200);
   const code = (params.get("code") || "TEST1").toUpperCase();
